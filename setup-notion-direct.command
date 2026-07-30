@@ -1,8 +1,8 @@
 #!/bin/zsh
 set -euo pipefail
 
-service="com.loopengine.huawei-scale.notion"
-install_dir="$HOME/Library/Application Support/HuaweiScaleAgent"
+service="com.loopengine.body-scale.notion"
+install_dir="$HOME/Library/Application Support/BodyScaleAgent"
 agent="$install_dir/scale_agent.py"
 config="$install_dir/config.json"
 integration_url="https://www.notion.so/profile/integrations/internal"
@@ -37,11 +37,11 @@ if [[ -z "$detail_id" || -z "$daily_id" ]]; then
   exit 1
 fi
 
-echo "华为体脂秤 → Notion 组件直连设置"
+echo "达哥的私人黑诊所 → Notion 组件直连设置"
 echo
 echo "只需设置一次。密钥会直接写入 macOS 钥匙串，不会写入脚本、数据库或日志。"
 echo
-echo "1. 在即将打开的 Notion 页面创建一个内部集成，例如“华为体脂秤 Mac”。"
+echo "1. 在即将打开的 Notion 页面创建一个内部集成，例如“达哥的私人黑诊所”。"
 echo "2. 权限只开启：读取内容、插入内容、更新内容。"
 echo "3. 分别打开两个数据库，在右上角“…”→“连接”中添加该集成。"
 echo "4. 回到集成页面复制内部集成密钥。"
@@ -66,7 +66,7 @@ printf '%s\n%s\n' "$notion_token" "$notion_token" |
   -U \
   -a "$USER" \
   -s "$service" \
-  -l "Huawei Scale direct Notion integration" \
+  -l "达哥的私人黑诊所 Notion integration" \
   -w
 unset notion_token
 

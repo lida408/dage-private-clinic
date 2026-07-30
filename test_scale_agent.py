@@ -102,7 +102,7 @@ class ScaleAgentTests(unittest.TestCase):
             "quality": "高",
             "algorithm_version": scale_agent.ALGORITHM_VERSION,
             "source": "Mac直连",
-            "huawei_model": {
+            "vendor_model": {
                 "body_type_label": "标准型",
                 "body_shape_label": "倒三角型",
                 "metrics": {
@@ -142,7 +142,7 @@ class ScaleAgentTests(unittest.TestCase):
             "weight_kg": 70.0,
             "scale_body_fat_percent": 18.0,
             "algorithm_version": scale_agent.ALGORITHM_VERSION,
-            "huawei_model": {"metrics": {"bmi": 21.6}},
+            "vendor_model": {"metrics": {"bmi": 21.6}},
         }
         page = {
             "properties": {

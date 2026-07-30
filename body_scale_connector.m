@@ -211,7 +211,7 @@ static NSData *RootKeyForMAC(NSString *mac) {
     return [rootHash subdataWithRange:NSMakeRange(0, 16)];
 }
 
-static uint16_t CRC16Huawei(const uint8_t *bytes, NSUInteger length) {
+static uint16_t CRC16Device(const uint8_t *bytes, NSUInteger length) {
     uint16_t crc = 0;
     for (NSUInteger i = 0; i < length; i++) {
         crc ^= (uint16_t)bytes[i] << 8;
@@ -223,7 +223,7 @@ static uint16_t CRC16Huawei(const uint8_t *bytes, NSUInteger length) {
     return crc;
 }
 
-static NSArray<NSData *> *HuaweiFrames(uint8_t head, NSData *payload) {
+static NSArray<NSData *> *ProtocolFrames(uint8_t head, NSData *payload) {
     NSUInteger payloadLength = payload.length;
     NSUInteger count = MAX((NSUInteger)1, (payloadLength + 14) / 15);
     if (count > 16) return @[];
@@ -242,7 +242,7 @@ static NSArray<NSData *> *HuaweiFrames(uint8_t head, NSData *payload) {
 
         // The Huawei sender computes CRC-16/0x1021 over the whole allocated
         // frame while the two trailing CRC bytes are still zero.
-        uint16_t crc = CRC16Huawei(bytes, frame.length);
+        uint16_t crc = CRC16Device(bytes, frame.length);
         bytes[frame.length - 2] = (uint8_t)(crc & 0xFF);
         bytes[frame.length - 1] = (uint8_t)(crc >> 8);
         [frames addObject:frame];
@@ -300,12 +300,12 @@ static BOOL RunSelfTest(void) {
     NSData *workKey = AESCTR(ciphertext, root, iv);
     BOOL aesOK = [Hex(workKey) isEqualToString:@"6c377437347879356337783277617266"];
 
-    NSArray<NSData *> *emptyFrames = HuaweiFrames(0xDB, [NSData data]);
+    NSArray<NSData *> *emptyFrames = ProtocolFrames(0xDB, [NSData data]);
     BOOL emptyCRCOK = emptyFrames.count == 1 &&
         [Hex(emptyFrames.firstObject) isEqualToString:@"db0300c140"];
     NSMutableData *identifyPayload = [NSMutableData dataWithData:randB];
     [identifyPayload appendData:DataFromHex(expectedTokenB)];
-    NSArray<NSData *> *identifyFrames = HuaweiFrames(0xDB, identifyPayload);
+    NSArray<NSData *> *identifyFrames = ProtocolFrames(0xDB, identifyPayload);
     BOOL multiCRCOK = identifyFrames.count == 4 &&
         [Hex(identifyFrames.firstObject)
             isEqualToString:@"db123047d102d7c21eafba8309b7fb748e4cfd80"] &&
@@ -333,7 +333,7 @@ typedef NS_ENUM(NSInteger, ScaleStage) {
     ScaleStageMeasuring
 };
 
-@interface HuaweiScaleConnector : NSObject <CBCentralManagerDelegate, CBPeripheralDelegate>
+@interface BodyScaleConnector : NSObject <CBCentralManagerDelegate, CBPeripheralDelegate>
 @property(nonatomic, strong) CBCentralManager *central;
 @property(nonatomic, strong) CBPeripheral *scale;
 @property(nonatomic, copy) NSString *targetName;
@@ -371,7 +371,7 @@ typedef NS_ENUM(NSInteger, ScaleStage) {
 @property(nonatomic, strong) NSTimer *heartbeatTimer;
 @end
 
-@implementation HuaweiScaleConnector
+@implementation BodyScaleConnector
 
 - (instancetype)initWithName:(NSString *)name
                          mac:(NSString *)mac
@@ -573,7 +573,7 @@ typedef NS_ENUM(NSInteger, ScaleStage) {
         [self fail:[NSString stringWithFormat:@"missing characteristic for %@", label] code:5];
         return;
     }
-    NSArray<NSData *> *frames = HuaweiFrames(head, payload ?: [NSData data]);
+    NSArray<NSData *> *frames = ProtocolFrames(head, payload ?: [NSData data]);
     if (frames.count == 0) {
         [self fail:[NSString stringWithFormat:@"payload too large for %@", label] code:5];
         return;
@@ -1053,11 +1053,11 @@ typedef NS_ENUM(NSInteger, ScaleStage) {
 
 static void PrintUsage(void) {
     fprintf(stderr,
-            "Huawei Scale 3 Pro macOS connector\n"
-            "Usage: huawei-scale [--mac MAC] [--name NAME] [--timeout SECONDS] [--measure-only]\n"
+            "Body Scale macOS connector\n"
+            "Usage: body-scale [--mac MAC] [--name NAME] [--timeout SECONDS] [--measure-only]\n"
             "                    [--exit-after-measurement]\n"
             "                    [--sex male|female --birth-year YYYY --height CM --weight KG]\n"
-            "       huawei-scale --self-test\n");
+            "       body-scale --self-test\n");
 }
 
 int main(int argc, const char *argv[]) {
@@ -1129,8 +1129,8 @@ int main(int argc, const char *argv[]) {
             return 1;
         }
 
-        __unused HuaweiScaleConnector *connector =
-            [[HuaweiScaleConnector alloc] initWithName:name
+        __unused BodyScaleConnector *connector =
+            [[BodyScaleConnector alloc] initWithName:name
                                                    mac:mac
                                                timeout:timeout
                                            measureOnly:measureOnly

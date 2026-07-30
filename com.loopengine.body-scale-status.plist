@@ -4,10 +4,10 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.loopengine.huawei-scale-status</string>
+  <string>com.loopengine.body-scale-status</string>
   <key>ProgramArguments</key>
   <array>
-    <string>__HOME__/Applications/Huawei Scale Status.app/Contents/MacOS/HuaweiScaleStatus</string>
+    <string>__HOME__/Applications/达哥的私人黑诊所.app/Contents/MacOS/BodyScaleStatus</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -16,8 +16,8 @@
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>StandardOutPath</key>
-  <string>__HOME__/Library/Application Support/HuaweiScaleAgent/data/status.log</string>
+  <string>__HOME__/Library/Application Support/BodyScaleAgent/data/status.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/Library/Application Support/HuaweiScaleAgent/data/status-error.log</string>
+  <string>__HOME__/Library/Application Support/BodyScaleAgent/data/status-error.log</string>
 </dict>
 </plist>

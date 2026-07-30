@@ -4,17 +4,17 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.loopengine.huawei-scale-agent</string>
+  <string>com.loopengine.body-scale-agent</string>
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
-    <string>__HOME__/Library/Application Support/HuaweiScaleAgent/scale_agent.py</string>
+    <string>__HOME__/Library/Application Support/BodyScaleAgent/scale_agent.py</string>
     <string>--run</string>
     <string>--scan-timeout</string>
     <string>300</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>__HOME__/Library/Application Support/HuaweiScaleAgent</string>
+  <string>__HOME__/Library/Application Support/BodyScaleAgent</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -22,8 +22,8 @@
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardOutPath</key>
-  <string>__HOME__/Library/Application Support/HuaweiScaleAgent/data/agent.log</string>
+  <string>__HOME__/Library/Application Support/BodyScaleAgent/data/agent.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/Library/Application Support/HuaweiScaleAgent/data/agent-error.log</string>
+  <string>__HOME__/Library/Application Support/BodyScaleAgent/data/agent-error.log</string>
 </dict>
 </plist>

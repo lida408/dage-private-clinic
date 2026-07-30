@@ -2,13 +2,13 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
-install_dir="$HOME/Library/Application Support/HuaweiScaleAgent"
+install_dir="$HOME/Library/Application Support/BodyScaleAgent"
 echo "后台服务："
-launchctl print "gui/$UID/com.loopengine.huawei-scale-agent" 2>/dev/null |
+launchctl print "gui/$UID/com.loopengine.body-scale-agent" 2>/dev/null |
   sed -n '1,45p' || echo "未安装"
 echo
 echo "菜单栏组件："
-launchctl print "gui/$UID/com.loopengine.huawei-scale-status" 2>/dev/null |
+launchctl print "gui/$UID/com.loopengine.body-scale-status" 2>/dev/null |
   sed -n '1,35p' || echo "未安装"
 echo
 echo "本地记录："

@@ -2,19 +2,19 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
-app_dir="$PWD/build/Huawei Scale Status.app"
+app_dir="$PWD/build/达哥的私人黑诊所.app"
 contents="$app_dir/Contents"
-executable="$contents/MacOS/HuaweiScaleStatus"
+executable="$contents/MacOS/BodyScaleStatus"
 
 mkdir -p "$contents/MacOS"
-cp HuaweiScaleStatus-Info.plist "$contents/Info.plist"
+cp BodyScaleStatus-Info.plist "$contents/Info.plist"
 
 xcrun swiftc \
   -swift-version 5 \
   -O \
   -framework AppKit \
   -framework UserNotifications \
-  HuaweiScaleStatus.swift \
+  BodyScaleStatus.swift \
   -o "$executable"
 
 plutil -lint "$contents/Info.plist"
