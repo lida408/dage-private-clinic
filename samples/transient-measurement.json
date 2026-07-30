@@ -1,0 +1,10 @@
+{
+  "event": "measurement",
+  "fixture": "synthetic incomplete packet",
+  "bytes": 26,
+  "weight_kg": 11.85,
+  "timestamp": "2026-01-15T07:29:00",
+  "heart_rate_bpm": 73,
+  "packet_type": "short_or_legacy",
+  "unclassified_channels": [0, 0, 0, 0, 0, 0, 73]
+}

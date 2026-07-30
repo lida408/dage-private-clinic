@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import scale_agent
+
+
+class ScaleAgentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "scale.sqlite3"
+        with (scale_agent.BASE_DIR / "samples/stable-measurement.json").open(
+            encoding="utf-8"
+        ) as handle:
+            self.stable = json.load(handle)
+        with (scale_agent.BASE_DIR / "samples/transient-measurement.json").open(
+            encoding="utf-8"
+        ) as handle:
+            self.transient = json.load(handle)
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def rows(self) -> list[sqlite3.Row]:
+        connection = scale_agent.connect(self.db_path)
+        rows = connection.execute(
+            "SELECT * FROM measurements ORDER BY measured_at"
+        ).fetchall()
+        connection.close()
+        return rows
+
+    def test_complete_packet_is_accepted_and_deduplicated(self) -> None:
+        first = scale_agent.ingest(self.stable, self.db_path)
+        second = scale_agent.ingest(self.stable, self.db_path)
+
+        self.assertTrue(first["accepted"])
+        self.assertTrue(first["inserted"])
+        self.assertFalse(second["inserted"])
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sync_status"], "pending")
+        self.assertAlmostEqual(rows[0]["low_whole_body_ohm"], 511.0)
+        self.assertAlmostEqual(rows[0]["high_whole_body_ohm"], 451.0)
+
+    def test_transient_packet_is_rejected(self) -> None:
+        result = scale_agent.ingest(self.transient, self.db_path)
+
+        self.assertFalse(result["accepted"])
+        self.assertIn("not_complete_dual_frequency_packet", result["reasons"])
+        self.assertIn("weight_far_from_recent_profile", result["reasons"])
+        rows = self.rows()
+        self.assertEqual(rows[0]["sync_status"], "rejected")
+
+    def test_mark_synced_requires_an_accepted_record(self) -> None:
+        result = scale_agent.ingest(self.stable, self.db_path)
+        scale_agent.mark_synced(
+            result["id"],
+            "notion-page-id",
+            "https://app.notion.com/p/notion-page-id",
+            self.db_path,
+        )
+
+        row = self.rows()[0]
+        self.assertEqual(row["sync_status"], "synced")
+        self.assertEqual(row["notion_page_id"], "notion-page-id")
+
+    def test_local_summary_contains_all_impedance_detail(self) -> None:
+        scale_agent.ingest(self.stable, self.db_path)
+        row = self.rows()[0]
+        record = scale_agent.notion_record(row, include_local_detail=True)
+
+        self.assertEqual(len(record["low_frequency_impedance_ohm"]), 6)
+        self.assertEqual(len(record["high_frequency_impedance_ohm"]), 6)
+        self.assertAlmostEqual(
+            record["low_frequency_impedance_ohm"]["left_foot_to_right_foot"],
+            460.0,
+        )
+        self.assertAlmostEqual(
+            record["high_frequency_impedance_ohm"]["right_hand_to_right_foot"],
+            452.0,
+        )
+        self.assertIn("trunk_ohm", record["low_frequency_segments"])
+        self.assertIn("trunk_ohm", record["high_frequency_segments"])
+
+    def test_notion_properties_include_overall_and_segment_model_values(self) -> None:
+        record = {
+            "id": "measurement-id",
+            "title": "2026-01-15 07:30 · 70.00 kg",
+            "measured_at": "2026-01-15T07:30:00+08:00",
+            "date": "2026-01-15",
+            "weight_kg": 70.0,
+            "scale_body_fat_percent": 18.0,
+            "fat_mass_kg": 12.6,
+            "fat_free_mass_kg": 57.4,
+            "heart_rate_bpm": 72,
+            "low_whole_body_ohm": 511.0,
+            "high_whole_body_ohm": 451.0,
+            "quality": "高",
+            "algorithm_version": scale_agent.ALGORITHM_VERSION,
+            "source": "Mac直连",
+            "huawei_model": {
+                "body_type_label": "标准型",
+                "body_shape_label": "倒三角型",
+                "metrics": {
+                    "bmi": 21.6,
+                    "body_fat_percent": 18.0,
+                    "fat_mass_kg": 12.6,
+                    "fat_free_mass_kg": 57.4,
+                    "skeletal_muscle_mass_kg": 30.5,
+                    "left_arm_muscle_mass_kg": 3.4,
+                    "left_arm_fat_mass_kg": 0.4,
+                },
+                "flags": {
+                    "basal_metabolic_rate_kcal": 1600,
+                    "visceral_fat_display_level": 7,
+                    "score": 88,
+                    "body_age": 35,
+                },
+            },
+        }
+
+        properties = scale_agent.notion_detail_properties(record, "daily-page")
+
+        self.assertEqual(properties["每日记录"]["relation"][0]["id"], "daily-page")
+        self.assertAlmostEqual(properties["BMI"]["number"], 21.6)
+        self.assertAlmostEqual(properties["骨骼肌量kg"]["number"], 30.5)
+        self.assertAlmostEqual(properties["左臂肌肉kg"]["number"], 3.4)
+        self.assertAlmostEqual(properties["左臂脂肪kg"]["number"], 0.4)
+        self.assertEqual(properties["身体年龄"]["number"], 35.0)
+        self.assertEqual(
+            properties["身体类型"]["rich_text"][0]["text"]["content"],
+            "标准型",
+        )
+
+    def test_notion_readback_requires_model_bmi(self) -> None:
+        record = {
+            "id": "measurement-id",
+            "weight_kg": 70.0,
+            "scale_body_fat_percent": 18.0,
+            "algorithm_version": scale_agent.ALGORITHM_VERSION,
+            "huawei_model": {"metrics": {"bmi": 21.6}},
+        }
+        page = {
+            "properties": {
+                "记录ID": {"rich_text": [{"plain_text": "measurement-id"}]},
+                "体重kg": {"number": 70.0},
+                "秤体脂率%": {"number": 18.0},
+                "算法版本": {
+                    "rich_text": [{"plain_text": scale_agent.ALGORITHM_VERSION}]
+                },
+                "BMI": {"number": 21.6},
+            }
+        }
+
+        scale_agent.verify_notion_page(page, record)
+        page["properties"]["BMI"]["number"] = 22.0
+        with self.assertRaises(scale_agent.NotionAPIError):
+            scale_agent.verify_notion_page(page, record)
+
+    def test_notion_properties_include_personal_analytics(self) -> None:
+        record = {
+            "id": "measurement-id",
+            "title": "2026-01-15 07:30 · 70.00 kg",
+            "measured_at": "2026-01-15T07:30:00+08:00",
+            "date": "2026-01-15",
+            "weight_kg": 70.0,
+            "scale_body_fat_percent": 18.0,
+            "fat_mass_kg": 12.6,
+            "fat_free_mass_kg": 57.4,
+            "quality": "高",
+            "algorithm_version": scale_agent.ALGORITHM_VERSION,
+            "source": "Mac直连",
+            "personal_analytics": {
+                "version": scale_agent.ANALYTICS_VERSION,
+                "quality": {"score": 96},
+                "structure": {
+                    "fmi_kg_m2": 3.89,
+                    "ffmi_kg_m2": 17.72,
+                    "asmi_kg_m2": 7.9,
+                    "target_weight_kg_by_body_fat_percent": {"15": 67.53},
+                },
+                "balance": {"arm_muscle_percent": -3.4, "status": "接近"},
+                "trend": {
+                    "trusted_weight_kg": 70.0,
+                    "baseline_status": "建立基线",
+                },
+                "hydration": {
+                    "dual_frequency_ratio": 1.129,
+                    "status": "建立个人双频基线",
+                },
+                "recovery": {"score": None, "status": "建立基线"},
+                "fingerprint": {"similarity_score": None},
+                "recomposition": {"status": "样本不足"},
+                "change_explanation": "继续积累",
+                "alerts": [],
+            },
+        }
+
+        properties = scale_agent.notion_detail_properties(record, None)
+
+        self.assertEqual(properties["技术质量分"]["number"], 96.0)
+        self.assertAlmostEqual(properties["可信体重kg"]["number"], 70.0)
+        self.assertAlmostEqual(properties["FMIkg/m²"]["number"], 3.89)
+        self.assertAlmostEqual(properties["目标体重15%kg"]["number"], 67.53)
+        self.assertEqual(
+            properties["个人基线状态"]["rich_text"][0]["text"]["content"],
+            "建立基线",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

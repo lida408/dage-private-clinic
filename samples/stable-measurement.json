@@ -1,0 +1,29 @@
+{
+  "event": "measurement",
+  "uuid": "B7DA53EE-6EF5-4467-9485-0EAE498D7417",
+  "fixture": "synthetic; not captured from a person or device",
+  "bytes": 38,
+  "weight_kg": 70.0,
+  "scale_body_fat_raw_tenths_percent": 180,
+  "scale_body_fat_percent": 18.0,
+  "timestamp": "2026-01-15T07:30:00",
+  "timezone_raw": 160,
+  "low_frequency_impedance_raw": [4600, 5000, 5100, 5140, 5080, 5120],
+  "high_frequency_impedance_raw": [4100, 4300, 4500, 4540, 4480, 4520],
+  "low_frequency_segments": {
+    "left_arm_ohm": 255.0,
+    "right_arm_ohm": 253.0,
+    "trunk_ohm": 41.0,
+    "left_leg_ohm": 218.0,
+    "right_leg_ohm": 220.0
+  },
+  "high_frequency_segments": {
+    "left_arm_ohm": 211.0,
+    "right_arm_ohm": 209.0,
+    "trunk_ohm": 40.0,
+    "left_leg_ohm": 198.0,
+    "right_leg_ohm": 200.0
+  },
+  "heart_rate_raw_bpm": 0,
+  "packet_type": "dual_frequency_eight_electrode"
+}

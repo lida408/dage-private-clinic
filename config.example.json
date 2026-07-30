@@ -1,0 +1,18 @@
+{
+  "device": {
+    "mac": "AA:BB:CC:DD:EE:FF",
+    "name": "HUAWEI Scale 3 Pro"
+  },
+  "profile": {
+    "sex": "male",
+    "birth_year": 1990,
+    "height_cm": 175,
+    "initial_weight_kg": 70.0
+  },
+  "notion": {
+    "detail_data_source_id": "",
+    "daily_data_source_id": "",
+    "detail_url": "",
+    "daily_url": ""
+  }
+}
