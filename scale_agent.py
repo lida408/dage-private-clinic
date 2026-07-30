@@ -32,6 +32,7 @@ from body_analytics import ANALYTICS_VERSION, analyze_measurements
 from diet_analytics import (
     DIET_ANALYTICS_VERSION,
     analyze_diet_and_body,
+    objective_training_text,
     select_daily_records,
 )
 
@@ -1293,6 +1294,12 @@ def notion_property_date(properties: dict[str, Any], name: str) -> str | None:
 
 def notion_daily_page_record(page: dict[str, Any]) -> dict[str, Any]:
     properties = page.get("properties") or {}
+    breakfast = rich_text_plain(properties.get("早餐")).strip()
+    lunch = rich_text_plain(properties.get("午餐")).strip()
+    dinner = rich_text_plain(properties.get("晚餐")).strip()
+    snack = rich_text_plain(properties.get("加餐")).strip()
+    training = rich_text_plain(properties.get("训练")).strip()
+    sleep = rich_text_plain(properties.get("睡眠")).strip()
     return {
         "date": notion_property_date(properties, "日期"),
         "page_id": page.get("id"),
@@ -1307,12 +1314,17 @@ def notion_daily_page_record(page: dict[str, Any]) -> dict[str, Any]:
         "skeletal_muscle_mass_kg": notion_property_number(
             properties, "骨骼肌量kg"
         ),
-        "breakfast_logged": bool(rich_text_plain(properties.get("早餐")).strip()),
-        "lunch_logged": bool(rich_text_plain(properties.get("午餐")).strip()),
-        "dinner_logged": bool(rich_text_plain(properties.get("晚餐")).strip()),
-        "snack_logged": bool(rich_text_plain(properties.get("加餐")).strip()),
-        "training_logged": bool(rich_text_plain(properties.get("训练")).strip()),
-        "sleep_logged": bool(rich_text_plain(properties.get("睡眠")).strip()),
+        "breakfast_text": breakfast,
+        "lunch_text": lunch,
+        "dinner_text": dinner,
+        "snack_text": snack,
+        "training_text": training,
+        "breakfast_logged": bool(breakfast),
+        "lunch_logged": bool(lunch),
+        "dinner_logged": bool(dinner),
+        "snack_logged": bool(snack),
+        "training_logged": bool(objective_training_text(training)),
+        "sleep_logged": bool(sleep),
     }
 
 
@@ -1599,8 +1611,9 @@ def refresh_diet_context(
     db_path: Path = DB_PATH,
     *,
     schema_checked: bool = False,
+    writeback: bool = True,
 ) -> dict[str, Any]:
-    if not schema_checked:
+    if writeback and not schema_checked:
         ensure_notion_schema(token)
     require_diet_source_schema(token)
     pages = query_all_notion_daily_pages(token)
@@ -1613,9 +1626,19 @@ def refresh_diet_context(
             body_days,
             fallback_weight_kg=float(PROFILE["initial_weight_kg"]),
         )
+        if not writeback:
+            analysis["notion_writeback"] = {
+                "examined": 0,
+                "updated": 0,
+                "failed": 0,
+                "skipped": True,
+            }
         store_diet_context(connection, records, analysis)
     finally:
         connection.close()
+
+    if not writeback:
+        return analysis
 
     updated = 0
     errors: list[dict[str, str]] = []
@@ -1686,6 +1709,49 @@ def diet_menu_snapshot(
         for key, value in analysis.items()
         if key not in {"daily", "duplicate_dates", "notion_writeback"}
     }
+    safe_record_fields = {
+        "date",
+        "is_finalized",
+        "meal_count",
+        "calories_mid_kcal",
+        "protein_mid_g",
+        "breakfast",
+        "lunch",
+        "dinner",
+        "snack",
+        "training",
+        "training_logged",
+        "sleep_logged",
+    }
+    safe_latest_fields = safe_record_fields | {
+        "record_completeness",
+        "calories_low",
+        "calories_high",
+        "protein_low_g",
+        "protein_high_g",
+        "protein_g_per_kg",
+    }
+    if isinstance(analysis.get("latest"), dict):
+        snapshot["latest"] = {
+            key: value
+            for key, value in analysis["latest"].items()
+            if key in safe_latest_fields
+        }
+    if isinstance(analysis.get("latest_training"), dict):
+        snapshot["latest_training"] = {
+            key: value
+            for key, value in analysis["latest_training"].items()
+            if key in {"date", "training"}
+        }
+    snapshot["recent_records"] = [
+        {
+            key: value
+            for key, value in record.items()
+            if key in safe_record_fields
+        }
+        for record in (analysis.get("recent_records") or [])
+        if isinstance(record, dict)
+    ]
     writeback = analysis.get("notion_writeback") or {}
     snapshot["notion_writeback"] = {
         "examined": writeback.get("examined", 0),
@@ -1723,6 +1789,7 @@ def refresh_diet_if_due(
     *,
     force: bool = False,
     schema_checked: bool = False,
+    writeback: bool = False,
 ) -> dict[str, Any]:
     if not force and not diet_refresh_due(db_path):
         return {"refreshed": False, "reason": "cache_fresh"}
@@ -1730,6 +1797,7 @@ def refresh_diet_if_due(
         token,
         db_path,
         schema_checked=schema_checked,
+        writeback=writeback,
     )
     return diet_refresh_status(analysis)
 
@@ -1922,6 +1990,7 @@ def sync_pending_direct(
             db_path,
             force=force_diet_refresh,
             schema_checked=True,
+            writeback=True,
         )
     except Exception as error:
         diet = {
@@ -2313,6 +2382,11 @@ def parse_args() -> argparse.Namespace:
         help="读取每日饮食、更新联合分析并回读核验",
     )
     parser.add_argument(
+        "--refresh-diet-local",
+        action="store_true",
+        help="只读刷新本地饮食训练预览，不修改 Notion",
+    )
+    parser.add_argument(
         "--resync-all",
         action="store_true",
         help="与 --sync-now 同用：按记录ID回写全部历史测量",
@@ -2382,7 +2456,7 @@ def main() -> int:
                 ensure_ascii=False,
             )
         )
-    elif args.refresh_diet:
+    elif args.refresh_diet or args.refresh_diet_local:
         token = notion_token()
         if not token or not notion_configuration_ready():
             print(
@@ -2396,8 +2470,15 @@ def main() -> int:
             )
             return 2
         try:
-            analysis = refresh_diet_context(token, args.db)
+            analysis = refresh_diet_context(
+                token,
+                args.db,
+                writeback=not args.refresh_diet_local,
+            )
             result = diet_refresh_status(analysis)
+            result["mode"] = (
+                "read_only_cache" if args.refresh_diet_local else "verified_writeback"
+            )
         except Exception as error:
             result = {
                 "refreshed": False,

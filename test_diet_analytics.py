@@ -1,10 +1,20 @@
 import unittest
 from datetime import date, timedelta
 
-from diet_analytics import analyze_diet_and_body, select_daily_records
+from diet_analytics import (
+    analyze_diet_and_body,
+    objective_training_text,
+    select_daily_records,
+)
 
 
-def diet_record(day: date, *, calories: float, protein: float) -> dict:
+def diet_record(
+    day: date,
+    *,
+    calories: float,
+    protein: float,
+    training: str = "",
+) -> dict:
     return {
         "date": day.isoformat(),
         "page_id": f"page-{day}",
@@ -16,6 +26,13 @@ def diet_record(day: date, *, calories: float, protein: float) -> dict:
         "lunch_logged": True,
         "dinner_logged": True,
         "snack_logged": False,
+        "breakfast_text": "鸡蛋、酸奶",
+        "lunch_text": "牛肉、米饭、蔬菜",
+        "dinner_text": "鱼和蔬菜",
+        "snack_text": "",
+        "training_text": training,
+        "training_logged": bool(training),
+        "sleep_logged": False,
         "weight_kg": 75.0,
     }
 
@@ -79,6 +96,62 @@ class DietAnalyticsTests(unittest.TestCase):
         self.assertGreaterEqual(pairing["lag_pair_count"], 14)
         self.assertEqual(pairing["status"], "饮食-身体相关性可观察")
         self.assertIsNotNone(pairing["calorie_to_next_weight_correlation"])
+
+    def test_recent_records_include_source_text_and_latest_training(self):
+        today = date(2026, 1, 10)
+        previous = diet_record(
+            today - timedelta(days=1),
+            calories=2000,
+            protein=150,
+            training="  深蹲 5×5\n卧推 5×5  ",
+        )
+        current = diet_record(
+            today,
+            calories=1900,
+            protein=145,
+            training="计划快走 60 分钟；健身房未进行",
+        )
+        current["dinner_logged"] = False
+        current["dinner_text"] = ""
+
+        result = analyze_diet_and_body(
+            [previous, current],
+            [],
+            fallback_weight_kg=75,
+            today=today,
+        )
+
+        self.assertEqual(result["latest"]["breakfast"], "鸡蛋、酸奶")
+        self.assertIsNone(result["latest"]["training"])
+        self.assertEqual(
+            result["latest_training"]["training"],
+            "深蹲 5×5；卧推 5×5",
+        )
+        self.assertEqual(result["recent_records"][0]["date"], today.isoformat())
+        self.assertFalse(result["recent_records"][0]["training_logged"])
+        self.assertEqual(
+            result["recent_records"][1]["training"],
+            "深蹲 5×5；卧推 5×5",
+        )
+        self.assertEqual(result["rolling"]["seven_day"]["training_days"], 1)
+
+    def test_objective_training_text_removes_plans_no_shows_and_commentary(self):
+        raw = (
+            "完成深蹲 80kg × 5次 × 5组；"
+            "划船 60kg 4组；"
+            "计划明天跑 5km；"
+            "健身房未进行；"
+            "训练后感觉不错"
+        )
+
+        filtered = objective_training_text(raw)
+
+        self.assertEqual(
+            filtered,
+            "完成深蹲 80kg × 5次 × 5组；划船 60kg 4组",
+        )
+        self.assertIsNone(objective_training_text("计划快走 60分钟"))
+        self.assertIsNone(objective_training_text("主动休息，无训练"))
 
 
 if __name__ == "__main__":

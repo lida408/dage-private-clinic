@@ -4,13 +4,63 @@
 from __future__ import annotations
 
 import math
+import re
+import unicodedata
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from statistics import mean
 from typing import Any
 
 
-DIET_ANALYTICS_VERSION = "diet-body-v1"
+DIET_ANALYTICS_VERSION = "diet-body-v3"
+RECENT_RECORD_LIMIT = 7
+RECORD_PREVIEW_MAX_CHARS = 240
+_TRAINING_CLAUSE_SPLIT = re.compile(r"[\r\n。；;，,｜|]+")
+_TRAINING_NON_COMPLETION_CUES = (
+    "计划",
+    "打算",
+    "预计",
+    "预定",
+    "未进行",
+    "没有进行",
+    "没进行",
+    "未训练",
+    "没有训练",
+    "没训练",
+    "未去",
+    "没有去",
+    "没去",
+    "未练",
+    "没有练",
+    "没练",
+    "未完成",
+    "没有完成",
+    "没完成",
+    "未执行",
+    "没有执行",
+    "没执行",
+    "未继续",
+    "取消",
+    "跳过",
+    "放弃",
+    "未计入",
+    "planned",
+    "plan ",
+    "cancelled",
+    "canceled",
+    "skipped",
+    "did not",
+)
+_TRAINING_NUMBER = r"\d+(?:\.\d+)?"
+_TRAINING_OBJECTIVE_VALUE = re.compile(
+    rf"(?:{_TRAINING_NUMBER}\s*"
+    r"(?:kg|公斤|千克|组|次|分钟|min(?:ute)?s?|小时|hours?|"
+    r"km|公里|千米|米|步|bpm|千卡|kcal|大卡|秒|seconds?|%))"
+    rf"|(?:RPE|RIR|心率|步数|距离|时长|用时|坡度|速度|配速|重量|负重)"
+    rf"\s*[:：]?\s*{_TRAINING_NUMBER}"
+    rf"|(?:{_TRAINING_NUMBER}\s*[x×*]\s*{_TRAINING_NUMBER})",
+    re.IGNORECASE,
+)
 
 
 def _number(value: Any) -> float | None:
@@ -37,6 +87,58 @@ def _day(value: Any) -> date | None:
         return date.fromisoformat(str(value)[:10])
     except ValueError:
         return None
+
+
+def _preview_text(value: Any, *, limit: int = RECORD_PREVIEW_MAX_CHARS) -> str | None:
+    """Return a compact, single-line preview suitable for a local menu cache."""
+
+    if value is None:
+        return None
+    text = " ".join(str(value).split())
+    if not text:
+        return None
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def objective_training_text(value: Any) -> str | None:
+    """Keep completed, measurable training clauses and discard plans or no-shows."""
+
+    if value is None:
+        return None
+    normalized = unicodedata.normalize("NFKC", str(value)[:10_000])
+    if not normalized.strip():
+        return None
+    objective_clauses: list[str] = []
+    for clause in _TRAINING_CLAUSE_SPLIT.split(normalized):
+        clause = clause.strip()
+        if not clause:
+            continue
+        lowered = clause.lower()
+        if any(cue.lower() in lowered for cue in _TRAINING_NON_COMPLETION_CUES):
+            continue
+        if not _TRAINING_OBJECTIVE_VALUE.search(clause):
+            continue
+        objective_clauses.append(clause)
+    return _preview_text("；".join(objective_clauses))
+
+
+def _record_preview(record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "date": record["date"],
+        "is_finalized": bool(record.get("is_finalized")),
+        "meal_count": int(record.get("meal_count") or 0),
+        "calories_mid_kcal": record.get("calories_mid_kcal"),
+        "protein_mid_g": record.get("protein_mid_g"),
+        "breakfast": _preview_text(record.get("breakfast_text")),
+        "lunch": _preview_text(record.get("lunch_text")),
+        "dinner": _preview_text(record.get("dinner_text")),
+        "snack": _preview_text(record.get("snack_text")),
+        "training": _preview_text(record.get("training_text")),
+        "training_logged": bool(record.get("training_logged")),
+        "sleep_logged": bool(record.get("sleep_logged")),
+    }
 
 
 def _record_score(record: dict[str, Any]) -> float:
@@ -109,35 +211,49 @@ def _rolling(
     window_days: int,
 ) -> dict[str, Any]:
     start = through - timedelta(days=window_days - 1)
-    window = [
+    period_records = [
         record
         for record in records
+        if start <= record["_day"] <= through
+    ]
+    numeric_window = [
+        record
+        for record in period_records
         if record["is_finalized"]
-        and start <= record["_day"] <= through
         and record["calories_mid_kcal"] is not None
         and record["protein_mid_g"] is not None
     ]
-    if not window:
+    activity = {
+        "recorded_days": len(period_records),
+        "training_days": sum(
+            bool(record.get("training_logged")) for record in period_records
+        ),
+    }
+    if not numeric_window:
         return {
             "valid_days": 0,
             "calories_mid_kcal": None,
             "protein_mid_g": None,
             "protein_g_per_kg": None,
+            **activity,
         }
     protein_per_kg = [
         record["protein_g_per_kg"]
-        for record in window
+        for record in numeric_window
         if record["protein_g_per_kg"] is not None
     ]
     return {
-        "valid_days": len(window),
+        "valid_days": len(numeric_window),
         "calories_mid_kcal": round(
-            mean(record["calories_mid_kcal"] for record in window), 1
+            mean(record["calories_mid_kcal"] for record in numeric_window), 1
         ),
-        "protein_mid_g": round(mean(record["protein_mid_g"] for record in window), 1),
+        "protein_mid_g": round(
+            mean(record["protein_mid_g"] for record in numeric_window), 1
+        ),
         "protein_g_per_kg": (
             round(mean(protein_per_kg), 3) if protein_per_kg else None
         ),
+        **activity,
     }
 
 
@@ -189,6 +305,7 @@ def analyze_diet_and_body(
                 "snack_logged",
             )
         )
+        training_text = objective_training_text(source.get("training_text"))
         is_finalized = parsed_day < today or bool(source.get("dinner_logged"))
         enriched.append(
             {
@@ -208,6 +325,8 @@ def analyze_diet_and_body(
                 "meal_count": meal_count,
                 "record_completeness": _record_score(source),
                 "is_finalized": is_finalized,
+                "training_text": training_text,
+                "training_logged": bool(training_text),
             }
         )
 
@@ -334,6 +453,18 @@ def analyze_diet_and_body(
         )
 
     latest = enriched[-1] if enriched else None
+    recent_records = [
+        _record_preview(record)
+        for record in reversed(enriched[-RECENT_RECORD_LIMIT:])
+    ]
+    latest_training_source = next(
+        (
+            record
+            for record in reversed(enriched)
+            if _preview_text(record.get("training_text"))
+        ),
+        None,
+    )
     through = latest["_day"] if latest else today
     rolling_7 = _rolling(enriched, through, 7)
     rolling_14 = _rolling(enriched, through, 14)
@@ -366,12 +497,28 @@ def analyze_diet_and_body(
                 "protein_high_g": _number(latest.get("protein_high_g")),
                 "protein_mid_g": latest["protein_mid_g"],
                 "protein_g_per_kg": latest["protein_g_per_kg"],
+                "breakfast": _preview_text(latest.get("breakfast_text")),
+                "lunch": _preview_text(latest.get("lunch_text")),
+                "dinner": _preview_text(latest.get("dinner_text")),
+                "snack": _preview_text(latest.get("snack_text")),
+                "training": _preview_text(latest.get("training_text")),
                 "training_logged": bool(latest.get("training_logged")),
                 "sleep_logged": bool(latest.get("sleep_logged")),
             }
             if latest
             else None
         ),
+        "latest_training": (
+            {
+                "date": latest_training_source["date"],
+                "training": _preview_text(
+                    latest_training_source.get("training_text")
+                ),
+            }
+            if latest_training_source
+            else None
+        ),
+        "recent_records": recent_records,
         "rolling": {
             "seven_day": rolling_7,
             "fourteen_day": rolling_14,

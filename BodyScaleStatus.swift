@@ -34,6 +34,7 @@ private struct DietAnalytics: Decodable {
     let duplicatePageCount: Int
     let baselineStatus: String
     let latest: DietLatest?
+    let recentRecords: [DietRecordPreview]?
     let rolling: DietRolling?
     let bodyPairing: DietBodyPairing?
     let notes: [String]?
@@ -46,6 +47,7 @@ private struct DietAnalytics: Decodable {
         case finalizedDayCount = "finalized_day_count"
         case duplicatePageCount = "duplicate_page_count"
         case baselineStatus = "baseline_status"
+        case recentRecords = "recent_records"
         case bodyPairing = "body_pairing"
     }
 }
@@ -62,6 +64,11 @@ private struct DietLatest: Decodable {
     let proteinHigh: Double?
     let proteinMid: Double?
     let proteinPerKg: Double?
+    let breakfast: String?
+    let lunch: String?
+    let dinner: String?
+    let snack: String?
+    let training: String?
     let trainingLogged: Bool?
     let sleepLogged: Bool?
 
@@ -77,6 +84,32 @@ private struct DietLatest: Decodable {
         case proteinHigh = "protein_high_g"
         case proteinMid = "protein_mid_g"
         case proteinPerKg = "protein_g_per_kg"
+        case breakfast, lunch, dinner, snack, training
+        case trainingLogged = "training_logged"
+        case sleepLogged = "sleep_logged"
+    }
+}
+
+private struct DietRecordPreview: Decodable {
+    let date: String
+    let isFinalized: Bool
+    let mealCount: Int
+    let caloriesMid: Double?
+    let proteinMid: Double?
+    let breakfast: String?
+    let lunch: String?
+    let dinner: String?
+    let snack: String?
+    let training: String?
+    let trainingLogged: Bool?
+    let sleepLogged: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case date, breakfast, lunch, dinner, snack, training
+        case isFinalized = "is_finalized"
+        case mealCount = "meal_count"
+        case caloriesMid = "calories_mid_kcal"
+        case proteinMid = "protein_mid_g"
         case trainingLogged = "training_logged"
         case sleepLogged = "sleep_logged"
     }
@@ -94,12 +127,16 @@ private struct DietRolling: Decodable {
 
 private struct DietRollingWindow: Decodable {
     let validDays: Int
+    let recordedDays: Int?
+    let trainingDays: Int?
     let caloriesMid: Double?
     let proteinMid: Double?
     let proteinPerKg: Double?
 
     private enum CodingKeys: String, CodingKey {
         case validDays = "valid_days"
+        case recordedDays = "recorded_days"
+        case trainingDays = "training_days"
         case caloriesMid = "calories_mid_kcal"
         case proteinMid = "protein_mid_g"
         case proteinPerKg = "protein_g_per_kg"
@@ -419,6 +456,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let menu = NSMenu()
     private let collectorItem = NSMenuItem(title: "采集状态：正在启动", action: nil, keyEquivalent: "")
     private let measuredAtItem = NSMenuItem(title: "最近测量：暂无", action: nil, keyEquivalent: "")
+    private let bodyOverviewItem = NSMenuItem(title: "身体：暂无测量", action: nil, keyEquivalent: "")
+    private let dietOverviewItem = NSMenuItem(title: "今日饮食：正在读取", action: nil, keyEquivalent: "")
     private let weightItem = NSMenuItem(title: "体重：—", action: nil, keyEquivalent: "")
     private let bodyFatItem = NSMenuItem(title: "秤体脂率：—", action: nil, keyEquivalent: "")
     private let fatMassItem = NSMenuItem(title: "脂肪量：—", action: nil, keyEquivalent: "")
@@ -427,6 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let lowImpedanceItem = NSMenuItem(title: "低频全身阻抗：—", action: nil, keyEquivalent: "")
     private let highImpedanceItem = NSMenuItem(title: "高频全身阻抗：—", action: nil, keyEquivalent: "")
     private let syncItem = NSMenuItem(title: "Notion：正在检查", action: nil, keyEquivalent: "")
+    private let measurementDetailMenu = NSMenu(title: "本次测量详情")
     private let pathDetailMenu = NSMenu(title: "八电极原始路径")
     private let segmentDetailMenu = NSMenu(title: "五段等效阻抗")
     private let modelOverallMenu = NSMenu(title: "设备模型整体指标")
@@ -435,7 +475,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let structureMenu = NSMenu(title: "结构指数与目标模拟")
     private let balanceMenu = NSMenu(title: "左右平衡分析")
     private let hydrationMenu = NSMenu(title: "水分与恢复信号")
-    private let dietMenu = NSMenu(title: "饮食与身体联合分析")
+    private let dietMenu = NSMenu(title: "饮食与训练")
+    private let recentRecordsMenu = NSMenu(title: "近 7 日原始记录")
+    private let dietTrendMenu = NSMenu(title: "7 / 14 日趋势")
+    private let dietPairingMenu = NSMenu(title: "饮食与身体联动")
     private let qualityMenu = NSMenu(title: "测量可信度")
     private let accuracyMenu = NSMenu(title: "数值来源与准确性")
     private var timer: Timer?
@@ -487,8 +530,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         menu.addItem(titleItem)
         menu.addItem(collectorItem)
         menu.addItem(.separator())
+        [measuredAtItem, bodyOverviewItem, dietOverviewItem]
+            .forEach {
+                $0.isEnabled = false
+                menu.addItem($0)
+            }
         [
-            measuredAtItem,
             weightItem,
             bodyFatItem,
             fatMassItem,
@@ -498,36 +545,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             highImpedanceItem,
         ].forEach {
             $0.isEnabled = false
-            menu.addItem($0)
+            measurementDetailMenu.addItem($0)
         }
-        let pathDetailItem = NSMenuItem(
-            title: "八电极原始路径（12 路）",
+        menu.addItem(.separator())
+        let dietItem = NSMenuItem(
+            title: "今日饮食与训练",
             action: nil,
             keyEquivalent: ""
         )
-        pathDetailItem.submenu = pathDetailMenu
-        menu.addItem(pathDetailItem)
-        let segmentDetailItem = NSMenuItem(
-            title: "五段等效阻抗与左右差异",
-            action: nil,
-            keyEquivalent: ""
-        )
-        segmentDetailItem.submenu = segmentDetailMenu
-        menu.addItem(segmentDetailItem)
-        let modelOverallItem = NSMenuItem(
-            title: "设备模型整体指标（估算）",
-            action: nil,
-            keyEquivalent: ""
-        )
-        modelOverallItem.submenu = modelOverallMenu
-        menu.addItem(modelOverallItem)
-        let modelSegmentItem = NSMenuItem(
-            title: "设备模型躯段肌肉与脂肪（估算）",
-            action: nil,
-            keyEquivalent: ""
-        )
-        modelSegmentItem.submenu = modelSegmentMenu
-        menu.addItem(modelSegmentItem)
+        dietItem.submenu = dietMenu
+        menu.addItem(dietItem)
         let trendItem = NSMenuItem(
             title: "个人可信趋势",
             action: nil,
@@ -542,13 +569,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         )
         structureItem.submenu = structureMenu
         menu.addItem(structureItem)
-        let balanceItem = NSMenuItem(
-            title: "左右平衡分析",
-            action: nil,
-            keyEquivalent: ""
-        )
-        balanceItem.submenu = balanceMenu
-        menu.addItem(balanceItem)
         let hydrationItem = NSMenuItem(
             title: "水分与恢复信号",
             action: nil,
@@ -563,13 +583,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         )
         qualityItem.submenu = qualityMenu
         menu.addItem(qualityItem)
-        let dietItem = NSMenuItem(
-            title: "饮食与身体联合分析",
+
+        menu.addItem(.separator())
+        let measurementDetailItem = NSMenuItem(
+            title: "本次测量详情",
             action: nil,
             keyEquivalent: ""
         )
-        dietItem.submenu = dietMenu
-        menu.addItem(dietItem)
+        measurementDetailItem.submenu = measurementDetailMenu
+        menu.addItem(measurementDetailItem)
+        let modelOverallItem = NSMenuItem(
+            title: "体成分整体指标（模型估算）",
+            action: nil,
+            keyEquivalent: ""
+        )
+        modelOverallItem.submenu = modelOverallMenu
+        menu.addItem(modelOverallItem)
+        let modelSegmentItem = NSMenuItem(
+            title: "躯段肌肉与脂肪（模型估算）",
+            action: nil,
+            keyEquivalent: ""
+        )
+        modelSegmentItem.submenu = modelSegmentMenu
+        menu.addItem(modelSegmentItem)
+        let balanceItem = NSMenuItem(
+            title: "左右平衡分析",
+            action: nil,
+            keyEquivalent: ""
+        )
+        balanceItem.submenu = balanceMenu
+        menu.addItem(balanceItem)
+
+        menu.addItem(.separator())
+        let segmentDetailItem = NSMenuItem(
+            title: "五段等效阻抗与左右差异",
+            action: nil,
+            keyEquivalent: ""
+        )
+        segmentDetailItem.submenu = segmentDetailMenu
+        menu.addItem(segmentDetailItem)
+        let pathDetailItem = NSMenuItem(
+            title: "八电极原始路径（12 路）",
+            action: nil,
+            keyEquivalent: ""
+        )
+        pathDetailItem.submenu = pathDetailMenu
+        menu.addItem(pathDetailItem)
         let accuracyItem = NSMenuItem(
             title: "数值来源与准确性",
             action: nil,
@@ -578,38 +637,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         accuracyItem.submenu = accuracyMenu
         menu.addItem(accuracyItem)
         configureAccuracyMenu()
+        menu.addItem(.separator())
         syncItem.isEnabled = false
         menu.addItem(syncItem)
         menu.addItem(.separator())
+        menu.addItem(
+            withTitle: "打开 Notion 每日饮食与训练",
+            action: #selector(openDailyNotion),
+            keyEquivalent: ""
+        ).target = self
         menu.addItem(
             withTitle: "打开 Notion 测量明细",
             action: #selector(openNotion),
             keyEquivalent: ""
         ).target = self
         menu.addItem(
-            withTitle: "打开 Notion 每日饮食",
-            action: #selector(openDailyNotion),
-            keyEquivalent: ""
+            withTitle: "只读刷新饮食训练",
+            action: #selector(refreshDietLocal),
+            keyEquivalent: "d"
         ).target = self
         menu.addItem(
-            withTitle: "打开本地数据文件夹",
-            action: #selector(openDataDirectory),
-            keyEquivalent: ""
+            withTitle: "同步测量并刷新饮食训练",
+            action: #selector(syncNotionNow),
+            keyEquivalent: "s"
         ).target = self
+        menu.addItem(
+            withTitle: "刷新当前显示",
+            action: #selector(refresh),
+            keyEquivalent: "r"
+        ).target = self
+        menu.addItem(.separator())
         menu.addItem(
             withTitle: "配置 Notion 组件直连…",
             action: #selector(setupNotionDirect),
             keyEquivalent: ""
         ).target = self
         menu.addItem(
-            withTitle: "立即同步与分析 Notion",
-            action: #selector(syncNotionNow),
-            keyEquivalent: "s"
-        ).target = self
-        menu.addItem(
-            withTitle: "立即刷新",
-            action: #selector(refresh),
-            keyEquivalent: "r"
+            withTitle: "打开本地数据文件夹",
+            action: #selector(openDataDirectory),
+            keyEquivalent: ""
         ).target = self
         statusItem.menu = menu
     }
@@ -645,6 +711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         guard let latest = snapshot.latest else {
             updateStatusBarTitle(latest: nil, collectorState: collectorState)
             measuredAtItem.title = "最近测量：暂无"
+            bodyOverviewItem.title = "身体：暂无测量"
             syncItem.title = "Notion：暂无待同步记录"
             didLoadInitialSnapshot = true
             return
@@ -653,6 +720,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let fatTitle = latest.scaleBodyFatPercent.map { String(format: "%.1f%%", $0) } ?? "—"
         updateStatusBarTitle(latest: latest, collectorState: collectorState)
         measuredAtItem.title = "最近测量：\(formatDate(latest.measuredAt))"
+        let fatOverview = latest.scaleBodyFatPercent.map {
+            String(format: "%.1f%%", $0)
+        } ?? "—"
+        let fatFreeOverview = latest.fatFreeMassKg.map {
+            String(format: "%.2f kg", $0)
+        } ?? "—"
+        bodyOverviewItem.title = String(
+            format: "身体：%.2f kg · 体脂 %@ · 去脂 %@",
+            latest.weightKg,
+            fatOverview,
+            fatFreeOverview
+        )
         weightItem.title = String(format: "体重：%.2f kg", latest.weightKg)
         bodyFatItem.title = "秤体脂率：\(fatTitle)"
         fatMassItem.title = formatted("脂肪量", latest.fatMassKg, "kg", digits: 2)
@@ -690,24 +769,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private func updateDietMenu(_ analytics: DietAnalytics?) {
         dietMenu.removeAllItems()
+        recentRecordsMenu.removeAllItems()
+        dietTrendMenu.removeAllItems()
+        dietPairingMenu.removeAllItems()
         guard let analytics else {
-            addReadOnlyItem("尚未读取每日饮食记录", to: dietMenu)
-            addReadOnlyItem("点击“立即同步与分析 Notion”刷新", to: dietMenu)
+            dietOverviewItem.title = "今日饮食：尚未读取"
+            addReadOnlyItem("尚未读取每日饮食与训练记录", to: dietMenu)
+            addReadOnlyItem("可在主菜单选择“只读刷新饮食训练”", to: dietMenu)
             return
         }
 
-        addReadOnlyItem("个人饮食基线：\(analytics.baselineStatus)", to: dietMenu)
-        addReadOnlyItem(
-            "有效完整日：\(analytics.finalizedDayCount) / \(analytics.dayCount)",
-            to: dietMenu
-        )
+        updateDietOverviewItems(analytics)
 
         if let latest = analytics.latest {
-            dietMenu.addItem(.separator())
             addReadOnlyItem(
-                "\(latest.date)：\(latest.isFinalized ? "已纳入滚动统计" : "记录进行中，暂不纳入")",
+                "\(formatDietDate(latest.date))：\(latest.isFinalized ? "记录完整，已纳入趋势" : "记录进行中，暂不纳入趋势")",
                 to: dietMenu
             )
+            addRecordText("早餐", latest.breakfast, to: dietMenu)
+            addRecordText("午餐", latest.lunch, to: dietMenu)
+            addRecordText("晚餐", latest.dinner, to: dietMenu)
+            addRecordText("加餐", latest.snack, to: dietMenu)
+            if let training = latest.training {
+                addRecordText("客观训练", training, to: dietMenu)
+            }
+            addReadOnlyItem(
+                "睡眠：\(latest.sleepLogged == true ? "已记录" : "未记录")",
+                to: dietMenu
+            )
+            dietMenu.addItem(.separator())
             addReadOnlyItem(
                 dietRangeTitle(
                     "热量估算",
@@ -742,56 +832,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     to: dietMenu
                 )
             }
-            addReadOnlyItem(
-                "训练：\(latest.trainingLogged == true ? "已记录" : "未记录") · 睡眠：\(latest.sleepLogged == true ? "已记录" : "未记录")",
-                to: dietMenu
-            )
         }
+
+        populateRecentRecords(analytics.recentRecords ?? [])
+        let recentItem = NSMenuItem(
+            title: "近 7 日饮食与客观训练记录",
+            action: nil,
+            keyEquivalent: ""
+        )
+        recentItem.submenu = recentRecordsMenu
+        dietMenu.addItem(recentItem)
 
         if let seven = analytics.rolling?.sevenDay {
-            dietMenu.addItem(.separator())
-            addReadOnlyItem(
-                "近 7 日有效样本：\(seven.validDays) 天",
-                to: dietMenu
-            )
-            addReadOnlyItem(
-                formatted("近 7 日热量中值均值", seven.caloriesMid, "kcal", digits: 0),
-                to: dietMenu
-            )
-            addReadOnlyItem(
-                formatted("近 7 日蛋白质中值均值", seven.proteinMid, "g", digits: 1),
-                to: dietMenu
-            )
-            addReadOnlyItem(
-                formatted("近 7 日蛋白质密度", seven.proteinPerKg, "g/kg", digits: 2),
-                to: dietMenu
-            )
+            addRollingWindow("近 7 日", seven, to: dietTrendMenu)
         }
+        if let fourteen = analytics.rolling?.fourteenDay {
+            if !dietTrendMenu.items.isEmpty {
+                dietTrendMenu.addItem(.separator())
+            }
+            addRollingWindow("近 14 日", fourteen, to: dietTrendMenu)
+        }
+        let trendItem = NSMenuItem(
+            title: "7 / 14 日饮食与训练趋势",
+            action: nil,
+            keyEquivalent: ""
+        )
+        trendItem.submenu = dietTrendMenu
+        dietMenu.addItem(trendItem)
 
         if let pairing = analytics.bodyPairing {
-            dietMenu.addItem(.separator())
-            addReadOnlyItem("联合分析：\(pairing.status)", to: dietMenu)
+            addReadOnlyItem("状态：\(pairing.status)", to: dietPairingMenu)
             addReadOnlyItem(
-                "同日配对 \(pairing.sameDayCount) 天 · 前日→次日配对 \(pairing.lagPairCount) 组",
-                to: dietMenu
+                "同日配对 \(pairing.sameDayCount) 天 · 前日→次日 \(pairing.lagPairCount) 组",
+                to: dietPairingMenu
             )
-            addReadOnlyItem(pairing.explanation, to: dietMenu)
+            addReadOnlyItem(
+                menuPreview(pairing.explanation, maxLength: 96),
+                to: dietPairingMenu
+            )
             if let correlation = pairing.calorieCorrelation {
                 addReadOnlyItem(
-                    String(format: "热量—次晨体重变化相关：r=%+.2f", correlation),
-                    to: dietMenu
+                    String(format: "热量—次晨体重变化：r=%+.2f", correlation),
+                    to: dietPairingMenu
                 )
             }
             if let correlation = pairing.proteinCorrelation {
                 addReadOnlyItem(
-                    String(format: "蛋白质—次日去脂体重变化相关：r=%+.2f", correlation),
-                    to: dietMenu
+                    String(format: "蛋白质—次日去脂体重变化：r=%+.2f", correlation),
+                    to: dietPairingMenu
                 )
             }
+            dietPairingMenu.addItem(.separator())
+            addReadOnlyItem("仅表示当前样本共变，不代表因果", to: dietPairingMenu)
+            let pairingItem = NSMenuItem(
+                title: "饮食—身体联动（研究性）",
+                action: nil,
+                keyEquivalent: ""
+            )
+            pairingItem.submenu = dietPairingMenu
+            dietMenu.addItem(pairingItem)
         }
 
+        dietMenu.addItem(.separator())
+        addReadOnlyItem("个人饮食基线：\(analytics.baselineStatus)", to: dietMenu)
+        addReadOnlyItem(
+            "有效完整日：\(analytics.finalizedDayCount) / \(analytics.dayCount)",
+            to: dietMenu
+        )
+
         if analytics.duplicatePageCount > 0 {
-            dietMenu.addItem(.separator())
             addReadOnlyItem(
                 "提示：发现 \(analytics.duplicatePageCount) 个重复页面，已择优读取，未删除",
                 to: dietMenu
@@ -802,8 +911,138 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         if let disclaimer = analytics.disclaimer {
             dietMenu.addItem(.separator())
-            addReadOnlyItem(disclaimer, to: dietMenu)
+            addReadOnlyItem(menuPreview(disclaimer, maxLength: 96), to: dietMenu)
         }
+    }
+
+    private func updateDietOverviewItems(_ analytics: DietAnalytics) {
+        guard let latest = analytics.latest else {
+            dietOverviewItem.title = "今日饮食：暂无记录"
+            return
+        }
+
+        let dietPrefix = isTodayDietDate(latest.date)
+            ? "今日饮食"
+            : "最近饮食 \(formatDietDate(latest.date))"
+        var dietParts = ["\(latest.mealCount ?? 0) 餐"]
+        if let low = latest.caloriesLow, let high = latest.caloriesHigh {
+            dietParts.append(String(format: "%.0f–%.0f kcal", low, high))
+        } else if let midpoint = latest.caloriesMid {
+            dietParts.append(String(format: "%.0f kcal", midpoint))
+        }
+        if let low = latest.proteinLow, let high = latest.proteinHigh {
+            dietParts.append(String(format: "蛋白 %.0f–%.0f g", low, high))
+        } else if let midpoint = latest.proteinMid {
+            dietParts.append(String(format: "蛋白 %.0f g", midpoint))
+        }
+        dietOverviewItem.title = "\(dietPrefix)：\(dietParts.joined(separator: " · "))"
+    }
+
+    private func populateRecentRecords(_ records: [DietRecordPreview]) {
+        guard !records.isEmpty else {
+            addReadOnlyItem("近 7 日暂无记录", to: recentRecordsMenu)
+            return
+        }
+        for record in records {
+            let recordMenu = NSMenu(title: formatDietDate(record.date))
+            addRecordText("早餐", record.breakfast, to: recordMenu)
+            addRecordText("午餐", record.lunch, to: recordMenu)
+            addRecordText("晚餐", record.dinner, to: recordMenu)
+            addRecordText("加餐", record.snack, to: recordMenu)
+            if let training = record.training {
+                addRecordText("客观训练", training, to: recordMenu)
+            }
+            addReadOnlyItem(
+                "营养估算：\(compactNutritionTitle(record))",
+                to: recordMenu
+            )
+            addReadOnlyItem(
+                "睡眠：\(record.sleepLogged == true ? "已记录" : "未记录")",
+                to: recordMenu
+            )
+            var title = "\(formatDietDate(record.date)) · \(record.mealCount) 餐"
+            if record.trainingLogged == true {
+                title += " · 有客观训练"
+            }
+            if !record.isFinalized {
+                title += " · 进行中"
+            }
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.submenu = recordMenu
+            recentRecordsMenu.addItem(item)
+        }
+    }
+
+    private func addRollingWindow(
+        _ label: String,
+        _ window: DietRollingWindow,
+        to menu: NSMenu
+    ) {
+        let recorded = window.recordedDays ?? window.validDays
+        let training = window.trainingDays ?? 0
+        addReadOnlyItem(
+            "\(label)：饮食记录 \(recorded) 天 · 有效营养 \(window.validDays) 天 · 客观训练 \(training) 天",
+            to: menu
+        )
+        addReadOnlyItem(
+            formatted("热量中值均值", window.caloriesMid, "kcal", digits: 0),
+            to: menu
+        )
+        addReadOnlyItem(
+            formatted("蛋白质中值均值", window.proteinMid, "g", digits: 1),
+            to: menu
+        )
+        addReadOnlyItem(
+            formatted("蛋白质密度", window.proteinPerKg, "g/kg", digits: 2),
+            to: menu
+        )
+    }
+
+    private func addRecordText(_ label: String, _ value: String?, to menu: NSMenu) {
+        addReadOnlyItem(
+            "\(label)：\(menuPreview(value, maxLength: 68))",
+            to: menu
+        )
+    }
+
+    private func compactNutritionTitle(_ record: DietRecordPreview) -> String {
+        var parts: [String] = []
+        if let calories = record.caloriesMid {
+            parts.append(String(format: "%.0f kcal", calories))
+        }
+        if let protein = record.proteinMid {
+            parts.append(String(format: "蛋白 %.0f g", protein))
+        }
+        return parts.isEmpty ? "暂无数值" : parts.joined(separator: " · ")
+    }
+
+    private func menuPreview(_ value: String?, maxLength: Int) -> String {
+        guard let value else { return "未记录" }
+        let compact = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !compact.isEmpty else { return "未记录" }
+        guard compact.count > maxLength else { return compact }
+        return String(compact.prefix(maxLength - 1)).trimmingCharacters(
+            in: .whitespacesAndNewlines
+        ) + "…"
+    }
+
+    private func formatDietDate(_ value: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: value) else { return value }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日"
+        return formatter.string(from: date)
+    }
+
+    private func isTodayDietDate(_ value: String) -> Bool {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: value) else { return false }
+        return Calendar.current.isDateInToday(date)
     }
 
     private func dietRangeTitle(
@@ -1511,10 +1750,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func syncNotionNow() {
         let agent = installDirectory.appendingPathComponent("scale_agent.py")
         guard FileManager.default.fileExists(atPath: agent.path) else { return }
-        syncItem.title = "Notion：正在同步并刷新联合分析…"
+        syncItem.title = "Notion：正在同步并刷新饮食训练…"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = [agent.path, "--sync-now"]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        process.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.refresh()
+            }
+        }
+        try? process.run()
+    }
+
+    @objc private func refreshDietLocal() {
+        let agent = installDirectory.appendingPathComponent("scale_agent.py")
+        guard FileManager.default.fileExists(atPath: agent.path) else { return }
+        syncItem.title = "Notion：正在只读刷新饮食训练…"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [agent.path, "--refresh-diet-local"]
         process.standardOutput = Pipe()
         process.standardError = Pipe()
         process.terminationHandler = { [weak self] _ in
