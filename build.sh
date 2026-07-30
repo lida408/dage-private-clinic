@@ -10,8 +10,8 @@ clang \
   -framework Foundation \
   -framework CoreBluetooth \
   -framework Security \
-  huawei_scale_connector.m \
-  -o huawei-scale
+  body_scale_connector.m \
+  -o body-scale
 
-./huawei-scale --self-test
-echo "构建完成：$PWD/huawei-scale"
+./body-scale --self-test
+echo "构建完成：$PWD/body-scale"

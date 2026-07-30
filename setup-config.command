@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
 
-echo "华为智能体脂秤 3 Pro 本地配置"
+echo "达哥的私人黑诊所：本地配置"
 echo "资料只写入 git 忽略的 config.json。"
 echo
 read -r "device_mac?体脂秤蓝牙 MAC（AA:BB:CC:DD:EE:FF）："

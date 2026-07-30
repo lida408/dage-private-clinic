@@ -2,7 +2,7 @@
 build/
 data/
 bodycomp/
-huawei-scale
+body-scale
 config.json
 notion-sync.json
 *.sqlite3

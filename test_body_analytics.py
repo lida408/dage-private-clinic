@@ -62,7 +62,7 @@ class BodyAnalyticsTests(unittest.TestCase):
                 "right_leg_ohm": 202,
                 "trunk_ohm": 41,
             },
-            "huawei_model": {
+            "vendor_model": {
                 "metrics": {
                     "body_fat_percent": body_fat,
                     "fat_mass_kg": fat_mass,

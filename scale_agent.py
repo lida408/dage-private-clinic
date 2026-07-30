@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Local Huawei Scale collector with Huawei-model replay and direct Notion sync.
+"""Local Body Scale collector with vendor-model replay and direct Notion sync.
 
 The BLE connector remains the source of device packets. This agent adds:
   * strict acceptance checks for complete eight-electrode measurements;
   * durable SQLite storage and payload deduplication;
-  * local replay of Huawei's body-composition model;
+  * optional local replay of the device vendor's body-composition model;
   * direct, idempotent Notion API sync using a token held in macOS Keychain.
 
 Raw BLE packets and all twelve impedance channels always stay on this Mac.
@@ -34,9 +34,9 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "scale.sqlite3"
 CONFIG_PATH = Path(
-    os.environ.get("HUAWEI_SCALE_CONFIG", str(BASE_DIR / "config.json"))
+    os.environ.get("BODY_SCALE_CONFIG", str(BASE_DIR / "config.json"))
 ).expanduser()
-CONNECTOR_PATH = BASE_DIR / "huawei-scale"
+CONNECTOR_PATH = BASE_DIR / "body-scale"
 BODYCOMP_DIR = BASE_DIR / "bodycomp"
 BODYCOMP_SCRIPT = BODYCOMP_DIR / "emulate_bodycomposition.py"
 BODYCOMP_LIBRARY = BODYCOMP_DIR / "libbodycomposition.so"
@@ -85,14 +85,14 @@ DEVICE_MAC = str(DEVICE.get("mac") or "").upper()
 DEVICE_NAME = str(DEVICE.get("name") or "HUAWEI Scale 3 Pro")
 PROFILE = CONFIG["profile"]
 NOTION_CONFIG = CONFIG["notion"]
-ALGORITHM_VERSION = "huawei-bodycomposition-replay-v1"
+ALGORITHM_VERSION = "vendor-bodycomposition-replay-v1"
 MODEL_EXPLANATION = (
     "华为运动健康本地体成分模型重放；体重、双频阻抗和心率来自秤，"
     "其余体成分为模型估算，非医疗诊断。"
 )
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_API_VERSION = "2026-03-11"
-NOTION_KEYCHAIN_SERVICE = "com.loopengine.huawei-scale.notion"
+NOTION_KEYCHAIN_SERVICE = "com.loopengine.body-scale.notion"
 NOTION_DETAIL_DATA_SOURCE_ID = str(
     NOTION_CONFIG.get("detail_data_source_id") or ""
 )
@@ -330,7 +330,7 @@ def bodycomp_runtime_status() -> tuple[bool, str]:
     return (not missing, "ready" if not missing else "missing:" + ",".join(missing))
 
 
-def calculate_huawei_model(
+def calculate_vendor_model(
     *,
     weight_kg: float,
     low_frequency_raw: list[float],
@@ -390,7 +390,7 @@ def calculate_huawei_model(
     # The exported Huawei function returns 2 for a successful eight-electrode,
     # dual-frequency calculation (and 0 for another valid calculation mode).
     if int(result.get("status", -1)) not in {0, 2}:
-        return None, "error", f"华为模型返回状态 {result.get('status')}"
+        return None, "error", f"设备模型返回状态 {result.get('status')}"
 
     metrics = result.get("metrics") or {}
     flags = result.get("flags") or {}
@@ -456,7 +456,7 @@ def ingest(event: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
     model_status = "not_applicable"
     model_error: str | None = None
     if accepted and weight is not None:
-        model, model_status, model_error = calculate_huawei_model(
+        model, model_status, model_error = calculate_vendor_model(
             weight_kg=weight,
             low_frequency_raw=low,
             high_frequency_raw=high,
@@ -547,7 +547,7 @@ def notion_record(
     except (json.JSONDecodeError, TypeError):
         model = None
     if model:
-        record["huawei_model"] = model
+        record["vendor_model"] = model
     if analytics:
         record["personal_analytics"] = analytics
     if include_local_detail:
@@ -589,7 +589,7 @@ def analytics_measurement(row: sqlite3.Row) -> dict[str, Any]:
         "high_frequency_impedance_raw": high_raw,
         "low_frequency_segments": segments.get("low") or {},
         "high_frequency_segments": segments.get("high") or {},
-        "huawei_model": model,
+        "vendor_model": model,
     }
 
 
@@ -620,16 +620,23 @@ def backfill_models(db_path: Path = DB_PATH) -> dict[str, int]:
         SELECT *
           FROM measurements
          WHERE accepted = 1
-           AND (model_status IS NULL OR model_status != 'ready' OR model_json IS NULL)
+           AND (
+               model_status IS NULL
+               OR model_status != 'ready'
+               OR model_json IS NULL
+               OR model_version IS NULL
+               OR model_version != ?
+           )
          ORDER BY measured_at ASC
-        """
+        """,
+        (ALGORITHM_VERSION,),
     ).fetchall()
     updated = 0
     failed = 0
     for row in rows:
         low = json.loads(row["low_impedance_json"] or "[]")
         high = json.loads(row["high_impedance_json"] or "[]")
-        model, status, error = calculate_huawei_model(
+        model, status, error = calculate_vendor_model(
             weight_kg=float(row["weight_kg"]),
             low_frequency_raw=low,
             high_frequency_raw=high,
@@ -767,7 +774,7 @@ def notion_api(
             "Authorization": f"Bearer {token}",
             "Notion-Version": NOTION_API_VERSION,
             "Content-Type": "application/json",
-            "User-Agent": "HuaweiScaleMac/1.0",
+            "User-Agent": "BodyScaleMac/1.0",
         },
     )
     try:
@@ -875,7 +882,7 @@ def add_number(
 
 
 def model_parts(record: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    model = record.get("huawei_model") or {}
+    model = record.get("vendor_model") or {}
     return model.get("metrics") or {}, model.get("flags") or {}
 
 
@@ -889,7 +896,7 @@ def notion_detail_properties(
     daily_page_id: str | None,
 ) -> dict[str, Any]:
     metrics, flags = model_parts(record)
-    model = record.get("huawei_model") or {}
+    model = record.get("vendor_model") or {}
     properties: dict[str, Any] = {
         "测量": notion_title(record["title"]),
         "测量时间": {"date": {"start": record["measured_at"]}},
@@ -1199,10 +1206,10 @@ def verify_notion_page(page: dict[str, Any], record: dict[str, Any]) -> None:
         body_fat is None or abs(float(body_fat) - float(expected_fat)) > 0.01
     ):
         raise NotionAPIError("Notion 回读体脂率不一致")
-    if record.get("huawei_model"):
+    if record.get("vendor_model"):
         algorithm = rich_text_plain(properties.get("算法版本"))
         bmi = (properties.get("BMI") or {}).get("number")
-        expected_bmi = (record["huawei_model"].get("metrics") or {}).get("bmi")
+        expected_bmi = (record["vendor_model"].get("metrics") or {}).get("bmi")
         if algorithm != record["algorithm_version"]:
             raise NotionAPIError("Notion 回读算法版本不一致")
         if expected_bmi is not None and (
@@ -1685,7 +1692,7 @@ def load_event(source: str) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="华为体脂秤 Mac 本地采集组件")
+    parser = argparse.ArgumentParser(description="达哥的私人黑诊所本地采集组件")
     parser.add_argument("--db", type=Path, default=DB_PATH)
     parser.add_argument("--run", action="store_true", help="常驻扫描并采集")
     parser.add_argument("--scan-timeout", type=int, default=300)
@@ -1698,7 +1705,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ingest-json", metavar="FILE", help="导入 JSON 事件，- 表示 stdin")
     parser.add_argument("--pending-json", action="store_true", help="输出待同步 Notion 记录")
     parser.add_argument("--summary", action="store_true", help="输出本地状态摘要")
-    parser.add_argument("--backfill-model", action="store_true", help="补算华为模型指标")
+    parser.add_argument("--backfill-model", action="store_true", help="补算设备模型指标")
     parser.add_argument("--sync-now", action="store_true", help="由本组件立即直连 Notion")
     parser.add_argument(
         "--resync-all",

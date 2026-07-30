@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Transparent, personal trend analytics for Huawei Scale measurements.
+"""Transparent personal trend analytics for Body Scale measurements.
 
 The functions in this module deliberately separate technical measurement
 quality from physiological interpretation.  They never diagnose disease and
@@ -120,12 +120,12 @@ def _robust_deviation(value: Any, baseline: Iterable[Any]) -> dict[str, float] |
 
 
 def _model_metrics(record: dict[str, Any]) -> dict[str, Any]:
-    model = record.get("huawei_model")
+    model = record.get("vendor_model")
     return (model.get("metrics") or {}) if isinstance(model, dict) else {}
 
 
 def _model_flags(record: dict[str, Any]) -> dict[str, Any]:
-    model = record.get("huawei_model")
+    model = record.get("vendor_model")
     return (model.get("flags") or {}) if isinstance(model, dict) else {}
 
 

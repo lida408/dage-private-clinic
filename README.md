@@ -1,4 +1,4 @@
-# Huawei Scale 3 Pro Mac Connector
+# 达哥的私人黑诊所
 
 一个直接连接华为智能体脂秤 3 Pro（HAG-B19）的 macOS 本地工具。它使用
 CoreBluetooth 完成设备认证、离线绑定、档案写入和测量采集，不要求华为
@@ -92,9 +92,9 @@ cp config.example.json config.json
 
 安装内容：
 
-- 运行目录：`~/Library/Application Support/HuaweiScaleAgent`
-- 数据库：`~/Library/Application Support/HuaweiScaleAgent/data/scale.sqlite3`
-- 菜单应用：`~/Applications/Huawei Scale Status.app`
+- 运行目录：`~/Library/Application Support/BodyScaleAgent`
+- 数据库：`~/Library/Application Support/BodyScaleAgent/data/scale.sqlite3`
+- 菜单应用：`~/Applications/达哥的私人黑诊所.app`
 - 两个用户级 LaunchAgent。
 
 安装脚本会保留已有数据库、配置和可选模型运行文件。
@@ -139,7 +139,7 @@ cp config.example.json config.json
 
 - 十二路双频原始阻抗；
 - 五段等效阻抗；
-- 可选华为模型整体和分段指标；
+- 可选设备模型整体和分段指标；
 - 个人可信趋势；
 - 结构指数与目标体重模拟；
 - 左右平衡分析；
@@ -162,7 +162,7 @@ Notion 是可选功能。将两个数据库共享给一个最小权限内部集�
 内部集成密钥只写入 macOS 钥匙串，服务名为：
 
 ```text
-com.loopengine.huawei-scale.notion
+com.loopengine.body-scale.notion
 ```
 
 同步过程：
@@ -177,14 +177,14 @@ com.loopengine.huawei-scale.notion
 立即同步或安全回写全部历史：
 
 ```sh
-"$HOME/Library/Application Support/HuaweiScaleAgent/scale_agent.py" --sync-now
-"$HOME/Library/Application Support/HuaweiScaleAgent/scale_agent.py" \
+"$HOME/Library/Application Support/BodyScaleAgent/scale_agent.py" --sync-now
+"$HOME/Library/Application Support/BodyScaleAgent/scale_agent.py" \
   --sync-now --resync-all
 ```
 
 完整原始包、十二路阻抗和五段阻抗默认不进入 Notion。
 
-## 可选华为模型
+## 可选设备模型
 
 本项目不分发华为运动健康的体成分二进制、APK 内容或其依赖。拥有合法本地
 研究运行文件的用户可以把它们放在安装目录的 `bodycomp/` 下。没有这些

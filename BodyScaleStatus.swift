@@ -39,7 +39,7 @@ private struct LatestMeasurement: Decodable {
     let lowFrequencySegments: [String: Double]?
     let highFrequencySegments: [String: Double]?
     let modelStatus: String?
-    let huaweiModel: HuaweiBodyComposition?
+    let vendorModel: VendorBodyComposition?
     let personalAnalytics: PersonalAnalytics?
 
     private enum CodingKeys: String, CodingKey {
@@ -57,18 +57,18 @@ private struct LatestMeasurement: Decodable {
         case lowFrequencySegments = "low_frequency_segments"
         case highFrequencySegments = "high_frequency_segments"
         case modelStatus = "model_status"
-        case huaweiModel = "huawei_model"
+        case vendorModel = "vendor_model"
         case personalAnalytics = "personal_analytics"
     }
 }
 
-private struct HuaweiBodyComposition: Decodable {
+private struct VendorBodyComposition: Decodable {
     let version: String?
     let explanation: String?
     let bodyTypeLabel: String?
     let bodyShapeLabel: String?
-    let metrics: HuaweiMetrics
-    let flags: HuaweiFlags
+    let metrics: VendorMetrics
+    let flags: VendorFlags
 
     private enum CodingKeys: String, CodingKey {
         case version, explanation, metrics, flags
@@ -77,7 +77,7 @@ private struct HuaweiBodyComposition: Decodable {
     }
 }
 
-private struct HuaweiMetrics: Decodable {
+private struct VendorMetrics: Decodable {
     let bmi: Double?
     let fatFreeMassKg: Double?
     let fatMassKg: Double?
@@ -131,7 +131,7 @@ private struct HuaweiMetrics: Decodable {
     }
 }
 
-private struct HuaweiFlags: Decodable {
+private struct VendorFlags: Decodable {
     let basalMetabolicRate: Int?
     let visceralFatDisplayLevel: Int?
     let score: Int?
@@ -310,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                          UNUserNotificationCenterDelegate {
     private let installDirectory =
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/HuaweiScaleAgent")
+            .appendingPathComponent("Library/Application Support/BodyScaleAgent")
     private var notionURL: URL?
 
     private var statusItem: NSStatusItem!
@@ -327,8 +327,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let syncItem = NSMenuItem(title: "Notion：正在检查", action: nil, keyEquivalent: "")
     private let pathDetailMenu = NSMenu(title: "八电极原始路径")
     private let segmentDetailMenu = NSMenu(title: "五段等效阻抗")
-    private let modelOverallMenu = NSMenu(title: "华为模型整体指标")
-    private let modelSegmentMenu = NSMenu(title: "华为模型躯段指标")
+    private let modelOverallMenu = NSMenu(title: "设备模型整体指标")
+    private let modelSegmentMenu = NSMenu(title: "设备模型躯段指标")
     private let trendMenu = NSMenu(title: "个人可信趋势")
     private let structureMenu = NSMenu(title: "结构指数与目标模拟")
     private let balanceMenu = NSMenu(title: "左右平衡分析")
@@ -363,20 +363,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         guard let button = statusItem.button else { return }
         if let image = NSImage(
             systemSymbolName: "scalemass",
-            accessibilityDescription: "华为体脂秤"
+            accessibilityDescription: "体脂秤"
         ) {
             image.isTemplate = true
             button.image = image
             button.imagePosition = .imageLeft
         }
         button.title = " 等待测量"
-        button.toolTip = "华为体脂秤：正在启动"
+        button.toolTip = "达哥的私人黑诊所：正在启动"
     }
 
     private func configureMenu() {
         menu.delegate = self
         let titleItem = NSMenuItem(
-            title: "华为智能体脂秤 3 Pro",
+            title: "达哥的私人黑诊所",
             action: nil,
             keyEquivalent: ""
         )
@@ -412,14 +412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         segmentDetailItem.submenu = segmentDetailMenu
         menu.addItem(segmentDetailItem)
         let modelOverallItem = NSMenuItem(
-            title: "华为模型整体指标（估算）",
+            title: "设备模型整体指标（估算）",
             action: nil,
             keyEquivalent: ""
         )
         modelOverallItem.submenu = modelOverallMenu
         menu.addItem(modelOverallItem)
         let modelSegmentItem = NSMenuItem(
-            title: "华为模型躯段肌肉与脂肪（估算）",
+            title: "设备模型躯段肌肉与脂肪（估算）",
             action: nil,
             keyEquivalent: ""
         )
@@ -512,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func refresh() {
         let collectorState = readCollectorState()
         collectorItem.title = "采集状态：\(collectorState)"
-        statusItem.button?.toolTip = "华为体脂秤：\(collectorState)"
+        statusItem.button?.toolTip = "达哥的私人黑诊所：\(collectorState)"
 
         guard let snapshot = readSnapshot() else {
             updateStatusBarTitle(latest: nil, collectorState: collectorState)
@@ -641,7 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private func updateModelMenus(_ latest: LatestMeasurement) {
         modelOverallMenu.removeAllItems()
         modelSegmentMenu.removeAllItems()
-        guard let model = latest.huaweiModel else {
+        guard let model = latest.vendorModel else {
             addReadOnlyItem(
                 latest.modelStatus == "error"
                     ? "模型计算失败，原始测量仍已保存"
@@ -736,7 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         )
 
         addReadOnlyItem(
-            "每项均为华为模型估算，并非局部直接成像",
+            "每项均为设备模型估算，并非局部直接成像",
             to: modelSegmentMenu
         )
         modelSegmentMenu.addItem(.separator())
@@ -1204,7 +1204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private func showMeasurementNotification(_ latest: LatestMeasurement) {
         let content = UNMutableNotificationContent()
-        content.title = "体脂秤测量已保存"
+        content.title = "达哥的私人黑诊所：测量已保存"
         let fat = latest.scaleBodyFatPercent.map {
             String(format: "，体脂 %.1f%%", $0)
         } ?? ""

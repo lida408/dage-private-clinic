@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create the local, git-ignored Huawei Scale configuration."""
+"""Create the local, git-ignored Body Scale configuration."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ EXAMPLE = BASE_DIR / "config.example.json"
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(description="配置华为体脂秤 Mac 连接器")
+    result = argparse.ArgumentParser(description="配置达哥的私人黑诊所连接器")
     result.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     result.add_argument("--device-mac", required=True)
     result.add_argument("--device-name", default="HUAWEI Scale 3 Pro")

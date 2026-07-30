@@ -3,11 +3,11 @@ set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
 
-if [[ ! -x ./huawei-scale || huawei_scale_connector.m -nt ./huawei-scale ]]; then
+if [[ ! -x ./body-scale || body_scale_connector.m -nt ./body-scale ]]; then
   ./build.sh
 fi
 
-echo "正在设置华为智能体脂秤 3 Pro……"
+echo "正在设置体脂秤……"
 echo "仅在恢复出厂或需要重写用户档案后运行此脚本。"
 echo "请踩亮并站上秤，保持到 local_bind_saved 和 profile_saved 出现。"
 echo
