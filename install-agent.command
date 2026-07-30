@@ -31,12 +31,13 @@ if [[ -d "$legacy_install_dir" ]]; then
     ditto "$legacy_install_dir/bodycomp" "$install_dir/bodycomp"
 fi
 
-cp body-scale scale_agent.py body_analytics.py configure.py \
+cp body-scale scale_agent.py body_analytics.py diet_analytics.py configure.py \
   setup-notion-direct.command "$install_dir/"
 chmod +x \
   "$install_dir/body-scale" \
   "$install_dir/scale_agent.py" \
   "$install_dir/body_analytics.py" \
+  "$install_dir/diet_analytics.py" \
   "$install_dir/configure.py" \
   "$install_dir/setup-notion-direct.command"
 if [[ -f config.json ]]; then

@@ -211,6 +211,126 @@ class ScaleAgentTests(unittest.TestCase):
             "建立基线",
         )
 
+    def test_daily_page_parser_reads_nutrition_without_meal_text(self) -> None:
+        page = {
+            "id": "daily-page",
+            "url": "https://example.invalid/daily-page",
+            "last_edited_time": "2026-01-15T12:00:00.000Z",
+            "properties": {
+                "日期": {"date": {"start": "2026-01-15"}},
+                "估算热量下限": {"number": 1800},
+                "估算热量上限": {"number": 2000},
+                "估算蛋白质下限g": {"number": 130},
+                "估算蛋白质上限g": {"number": 150},
+                "体重kg": {"number": 75},
+                "去脂体重kg": {"number": 62},
+                "骨骼肌量kg": {"number": 34},
+                "早餐": {"rich_text": [{"plain_text": "synthetic breakfast"}]},
+                "午餐": {"rich_text": [{"plain_text": "synthetic lunch"}]},
+                "晚餐": {"rich_text": []},
+                "加餐": {"rich_text": []},
+                "训练": {"rich_text": [{"plain_text": "synthetic training"}]},
+                "睡眠": {"rich_text": []},
+            },
+        }
+
+        record = scale_agent.notion_daily_page_record(page)
+
+        self.assertEqual(record["date"], "2026-01-15")
+        self.assertEqual(record["calories_low"], 1800)
+        self.assertEqual(record["protein_high_g"], 150)
+        self.assertEqual(record["fat_free_mass_kg"], 62)
+        self.assertTrue(record["breakfast_logged"])
+        self.assertFalse(record["dinner_logged"])
+        self.assertTrue(record["training_logged"])
+        self.assertNotIn("breakfast", record)
+
+    def test_local_body_days_override_historic_notion_values(self) -> None:
+        notion = [
+            {
+                "date": "2026-01-15",
+                "page_id": "daily-page",
+                "weight_kg": 75,
+                "fat_free_mass_kg": 60,
+                "skeletal_muscle_mass_kg": 32,
+            }
+        ]
+        local = [
+            {
+                "date": "2026-01-15",
+                "weight_kg": 74.8,
+                "fat_free_mass_kg": 61.2,
+                "skeletal_muscle_mass_kg": 33.1,
+            }
+        ]
+
+        merged = scale_agent.merge_body_days(notion, local)
+
+        self.assertEqual(len(merged), 1)
+        self.assertAlmostEqual(merged[0]["weight_kg"], 74.8)
+        self.assertAlmostEqual(merged[0]["fat_free_mass_kg"], 61.2)
+
+    def test_diet_properties_are_additive_and_never_stringify_none(self) -> None:
+        day = {
+            "date": "2026-01-15",
+            "is_finalized": False,
+            "baseline_status": "建立饮食基线",
+            "record_completeness": 50,
+            "calories_mid_kcal": None,
+            "protein_mid_g": None,
+            "protein_g_per_kg": None,
+            "paired_day_count": 0,
+            "rolling_7": {"calories_mid_kcal": None, "protein_mid_g": None},
+        }
+        overall = {
+            "latest": {"date": "2026-01-15"},
+            "body_pairing": {"explanation": None},
+        }
+
+        properties = scale_agent.diet_notion_properties(day, overall)
+
+        self.assertEqual(
+            properties["饮食身体联合分析"]["rich_text"][0]["text"]["content"],
+            "联合样本积累中",
+        )
+        self.assertNotIn("热量中值kcal", properties)
+        self.assertEqual(properties["饮食身体配对天数"]["number"], 0)
+        self.assertTrue(
+            set(properties).issubset(
+                set(scale_agent.NOTION_DAILY_ANALYTICS_NUMBERS)
+                | set(scale_agent.NOTION_DAILY_ANALYTICS_TEXT)
+            )
+        )
+
+    def test_diet_menu_snapshot_removes_page_identifiers(self) -> None:
+        analysis = {
+            "version": "synthetic",
+            "day_count": 1,
+            "daily": [
+                {
+                    "date": "2026-01-15",
+                    "page_id": "private-page-id",
+                    "page_url": "https://example.invalid/private",
+                }
+            ],
+            "duplicate_dates": ["2026-01-15"],
+            "notion_writeback": {
+                "examined": 1,
+                "updated": 1,
+                "failed": 0,
+                "errors": [{"date": "2026-01-15", "error": "synthetic"}],
+            },
+        }
+
+        snapshot = scale_agent.diet_menu_snapshot(analysis)
+
+        self.assertIsNotNone(snapshot)
+        encoded = json.dumps(snapshot)
+        self.assertNotIn("private-page-id", encoded)
+        self.assertNotIn("page_url", encoded)
+        self.assertNotIn("errors", encoded)
+        self.assertEqual(snapshot["notion_writeback"]["updated"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

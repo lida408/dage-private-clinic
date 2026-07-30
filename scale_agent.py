@@ -25,9 +25,15 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from body_analytics import ANALYTICS_VERSION, analyze_measurements
+from diet_analytics import (
+    DIET_ANALYTICS_VERSION,
+    analyze_diet_and_body,
+    select_daily_records,
+)
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -93,6 +99,7 @@ MODEL_EXPLANATION = (
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_API_VERSION = "2026-03-11"
 NOTION_KEYCHAIN_SERVICE = "com.loopengine.body-scale.notion"
+DIET_REFRESH_INTERVAL_SECONDS = 30 * 60
 NOTION_DETAIL_DATA_SOURCE_ID = str(
     NOTION_CONFIG.get("detail_data_source_id") or ""
 )
@@ -188,6 +195,29 @@ def connect(db_path: Path = DB_PATH) -> sqlite3.Connection:
         );
         CREATE INDEX IF NOT EXISTS idx_measurements_sync
             ON measurements(sync_status, measured_at);
+        CREATE TABLE IF NOT EXISTS diet_daily_context (
+            date TEXT PRIMARY KEY,
+            page_id TEXT NOT NULL,
+            page_url TEXT,
+            calories_low REAL,
+            calories_high REAL,
+            protein_low_g REAL,
+            protein_high_g REAL,
+            weight_kg REAL,
+            breakfast_logged INTEGER NOT NULL,
+            lunch_logged INTEGER NOT NULL,
+            dinner_logged INTEGER NOT NULL,
+            snack_logged INTEGER NOT NULL,
+            training_logged INTEGER NOT NULL,
+            sleep_logged INTEGER NOT NULL,
+            duplicate_count INTEGER NOT NULL DEFAULT 0,
+            fetched_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS component_cache (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         """
     )
     existing_columns = {
@@ -724,11 +754,35 @@ NOTION_DAILY_ANALYTICS_NUMBERS = (
     "技术质量分",
     "水分接触扰动分",
     "秤上恢复信号分",
+    "热量中值kcal",
+    "蛋白质中值g",
+    "蛋白质g/kg",
+    "饮食记录完整度",
+    "7日热量均值kcal",
+    "7日蛋白质均值g",
+    "饮食身体配对天数",
 )
 NOTION_DAILY_ANALYTICS_TEXT = (
     "身体重组判断",
     "水分接触状态",
     "个人分析提醒",
+    "饮食分析版本",
+    "饮食基线状态",
+    "饮食记录状态",
+    "饮食身体联合分析",
+)
+NOTION_DAILY_DIET_SOURCE_FIELDS = (
+    "日期",
+    "估算热量下限",
+    "估算热量上限",
+    "估算蛋白质下限g",
+    "估算蛋白质上限g",
+    "早餐",
+    "午餐",
+    "晚餐",
+    "加餐",
+    "训练",
+    "睡眠",
 )
 
 
@@ -841,7 +895,29 @@ def ensure_notion_schema(token: str) -> dict[str, Any]:
             )
         result["added"][label] = sorted(additions)
         result["verified"][label] = len(required)
+        if label == "daily":
+            missing_source = sorted(
+                set(NOTION_DAILY_DIET_SOURCE_FIELDS) - after_names
+            )
+            result["verified"]["daily_diet_source"] = (
+                len(NOTION_DAILY_DIET_SOURCE_FIELDS) if not missing_source else 0
+            )
+            result["diet_source_missing"] = missing_source
     return result
+
+
+def require_diet_source_schema(token: str) -> None:
+    source = notion_api(
+        token,
+        "GET",
+        f"/data_sources/{NOTION_DAILY_DATA_SOURCE_ID}",
+    )
+    names = set((source.get("properties") or {}).keys())
+    missing = sorted(set(NOTION_DAILY_DIET_SOURCE_FIELDS) - names)
+    if missing:
+        raise NotionAPIError(
+            "Notion daily 数据源缺少饮食源字段：" + ", ".join(missing)
+        )
 
 
 def notion_rich_text(value: Any) -> dict[str, Any]:
@@ -1150,13 +1226,21 @@ def query_notion_daily(token: str, date_value: str) -> dict[str, Any] | None:
                 "property": "日期",
                 "date": {"equals": date_value},
             },
-            "page_size": 2,
+            "page_size": 100,
         },
     )
     results = response.get("results") or []
-    if len(results) > 1:
-        raise NotionAPIError(f"{date_value} 在每日记录中出现重复")
-    return results[0] if results else None
+    if not results:
+        return None
+    records = [notion_daily_page_record(page) for page in results]
+    selected, _duplicates = select_daily_records(records)
+    if not selected:
+        return results[0]
+    selected_id = selected[0].get("page_id")
+    return next(
+        (page for page in results if page.get("id") == selected_id),
+        results[0],
+    )
 
 
 def find_or_create_daily(token: str, record: dict[str, Any]) -> dict[str, Any]:
@@ -1190,6 +1274,464 @@ def rich_text_plain(property_value: dict[str, Any] | None) -> str:
         return ""
     items = property_value.get("rich_text") or property_value.get("title") or []
     return "".join(str(item.get("plain_text") or "") for item in items)
+
+
+def notion_property_number(properties: dict[str, Any], name: str) -> float | None:
+    value = (properties.get(name) or {}).get("number")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def notion_property_date(properties: dict[str, Any], name: str) -> str | None:
+    start = ((properties.get(name) or {}).get("date") or {}).get("start")
+    return str(start)[:10] if start else None
+
+
+def notion_daily_page_record(page: dict[str, Any]) -> dict[str, Any]:
+    properties = page.get("properties") or {}
+    return {
+        "date": notion_property_date(properties, "日期"),
+        "page_id": page.get("id"),
+        "page_url": page.get("url"),
+        "last_edited_time": page.get("last_edited_time"),
+        "calories_low": notion_property_number(properties, "估算热量下限"),
+        "calories_high": notion_property_number(properties, "估算热量上限"),
+        "protein_low_g": notion_property_number(properties, "估算蛋白质下限g"),
+        "protein_high_g": notion_property_number(properties, "估算蛋白质上限g"),
+        "weight_kg": notion_property_number(properties, "体重kg"),
+        "fat_free_mass_kg": notion_property_number(properties, "去脂体重kg"),
+        "skeletal_muscle_mass_kg": notion_property_number(
+            properties, "骨骼肌量kg"
+        ),
+        "breakfast_logged": bool(rich_text_plain(properties.get("早餐")).strip()),
+        "lunch_logged": bool(rich_text_plain(properties.get("午餐")).strip()),
+        "dinner_logged": bool(rich_text_plain(properties.get("晚餐")).strip()),
+        "snack_logged": bool(rich_text_plain(properties.get("加餐")).strip()),
+        "training_logged": bool(rich_text_plain(properties.get("训练")).strip()),
+        "sleep_logged": bool(rich_text_plain(properties.get("睡眠")).strip()),
+    }
+
+
+def query_all_notion_daily_pages(token: str) -> list[dict[str, Any]]:
+    pages: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        body: dict[str, Any] = {
+            "page_size": 100,
+            "sorts": [{"property": "日期", "direction": "ascending"}],
+        }
+        if cursor:
+            body["start_cursor"] = cursor
+        response = notion_api(
+            token,
+            "POST",
+            f"/data_sources/{NOTION_DAILY_DATA_SOURCE_ID}/query",
+            body,
+        )
+        pages.extend(response.get("results") or [])
+        if not response.get("has_more"):
+            break
+        cursor = response.get("next_cursor")
+        if not cursor:
+            break
+    return pages
+
+
+def local_body_days(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT *
+          FROM measurements
+         WHERE accepted = 1
+         ORDER BY measured_at ASC
+        """
+    ).fetchall()
+    grouped: dict[str, dict[str, list[float]]] = {}
+    for row in rows:
+        day_value = local_iso(row["measured_at"])[:10]
+        values = grouped.setdefault(
+            day_value,
+            {"weight": [], "fat_free": [], "skeletal_muscle": []},
+        )
+        if row["weight_kg"] is not None:
+            values["weight"].append(float(row["weight_kg"]))
+        model: dict[str, Any] = {}
+        try:
+            model = json.loads(row["model_json"]) if row["model_json"] else {}
+        except (json.JSONDecodeError, TypeError):
+            model = {}
+        metrics = model.get("metrics") or {}
+        model_ffm = metrics.get("fat_free_mass_kg")
+        model_skeletal = metrics.get("skeletal_muscle_mass_kg")
+        if model_ffm is not None:
+            values["fat_free"].append(float(model_ffm))
+        elif row["fat_free_mass_kg"] is not None:
+            values["fat_free"].append(float(row["fat_free_mass_kg"]))
+        if model_skeletal is not None:
+            values["skeletal_muscle"].append(float(model_skeletal))
+    result: list[dict[str, Any]] = []
+    for day_value, values in sorted(grouped.items()):
+        result.append(
+            {
+                "date": day_value,
+                "weight_kg": (
+                    round(median(values["weight"]), 4)
+                    if values["weight"]
+                    else None
+                ),
+                "fat_free_mass_kg": (
+                    round(median(values["fat_free"]), 4)
+                    if values["fat_free"]
+                    else None
+                ),
+                "skeletal_muscle_mass_kg": (
+                    round(median(values["skeletal_muscle"]), 4)
+                    if values["skeletal_muscle"]
+                    else None
+                ),
+            }
+        )
+    return result
+
+
+def merge_body_days(
+    notion_records: list[dict[str, Any]],
+    local_days: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge historic Notion body values with fresher local measurements."""
+
+    selected, _duplicates = select_daily_records(notion_records)
+    merged: dict[str, dict[str, Any]] = {}
+    for record in selected:
+        if not record.get("date"):
+            continue
+        merged[record["date"]] = {
+            "date": record["date"],
+            "weight_kg": record.get("weight_kg"),
+            "fat_free_mass_kg": record.get("fat_free_mass_kg"),
+            "skeletal_muscle_mass_kg": record.get("skeletal_muscle_mass_kg"),
+        }
+    for local in local_days:
+        day_value = str(local.get("date") or "")[:10]
+        if not day_value:
+            continue
+        target = merged.setdefault(day_value, {"date": day_value})
+        for name in (
+            "weight_kg",
+            "fat_free_mass_kg",
+            "skeletal_muscle_mass_kg",
+        ):
+            if local.get(name) is not None:
+                target[name] = local[name]
+    return [merged[key] for key in sorted(merged)]
+
+
+def cache_value(
+    connection: sqlite3.Connection,
+    key: str,
+    value: dict[str, Any],
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO component_cache(key, value_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+            value_json = excluded.value_json,
+            updated_at = excluded.updated_at
+        """,
+        (
+            key,
+            json.dumps(value, ensure_ascii=False, sort_keys=True),
+            datetime.now().astimezone().isoformat(timespec="seconds"),
+        ),
+    )
+
+
+def cached_value(
+    connection: sqlite3.Connection,
+    key: str,
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        "SELECT value_json FROM component_cache WHERE key = ?",
+        (key,),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        value = json.loads(row["value_json"])
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def store_diet_context(
+    connection: sqlite3.Connection,
+    records: list[dict[str, Any]],
+    analysis: dict[str, Any],
+) -> None:
+    selected, _duplicates = select_daily_records(records)
+    fetched_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    connection.execute("DELETE FROM diet_daily_context")
+    for record in selected:
+        if not record.get("date") or not record.get("page_id"):
+            continue
+        connection.execute(
+            """
+            INSERT INTO diet_daily_context(
+                date, page_id, page_url,
+                calories_low, calories_high,
+                protein_low_g, protein_high_g, weight_kg,
+                breakfast_logged, lunch_logged, dinner_logged, snack_logged,
+                training_logged, sleep_logged, duplicate_count, fetched_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record["date"],
+                record["page_id"],
+                record.get("page_url"),
+                record.get("calories_low"),
+                record.get("calories_high"),
+                record.get("protein_low_g"),
+                record.get("protein_high_g"),
+                record.get("weight_kg"),
+                int(bool(record.get("breakfast_logged"))),
+                int(bool(record.get("lunch_logged"))),
+                int(bool(record.get("dinner_logged"))),
+                int(bool(record.get("snack_logged"))),
+                int(bool(record.get("training_logged"))),
+                int(bool(record.get("sleep_logged"))),
+                int(record.get("duplicate_count") or 0),
+                fetched_at,
+            ),
+        )
+    cache_value(connection, "diet_analytics", analysis)
+    connection.commit()
+
+
+def diet_notion_properties(
+    day_analysis: dict[str, Any],
+    overall: dict[str, Any],
+) -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "饮食分析版本": notion_rich_text(DIET_ANALYTICS_VERSION),
+        "饮食基线状态": notion_rich_text(day_analysis["baseline_status"]),
+        "饮食记录状态": notion_rich_text(
+            "已完成并纳入滚动统计"
+            if day_analysis["is_finalized"]
+            else "今日记录进行中，暂不纳入滚动统计"
+        ),
+        "饮食身体联合分析": notion_rich_text(
+            (
+                (overall.get("body_pairing") or {}).get("explanation")
+                or "联合样本积累中"
+            )
+            if day_analysis["date"] == (overall.get("latest") or {}).get("date")
+            else day_analysis.get("joint_status", "联合样本积累中")
+        ),
+    }
+    add_number(
+        properties,
+        "热量中值kcal",
+        day_analysis.get("calories_mid_kcal"),
+        digits=1,
+    )
+    add_number(
+        properties,
+        "蛋白质中值g",
+        day_analysis.get("protein_mid_g"),
+        digits=1,
+    )
+    add_number(
+        properties,
+        "蛋白质g/kg",
+        day_analysis.get("protein_g_per_kg"),
+        digits=3,
+    )
+    add_number(
+        properties,
+        "饮食记录完整度",
+        day_analysis.get("record_completeness"),
+        digits=1,
+    )
+    rolling = day_analysis.get("rolling_7") or {}
+    add_number(
+        properties,
+        "7日热量均值kcal",
+        rolling.get("calories_mid_kcal"),
+        digits=1,
+    )
+    add_number(
+        properties,
+        "7日蛋白质均值g",
+        rolling.get("protein_mid_g"),
+        digits=1,
+    )
+    add_number(
+        properties,
+        "饮食身体配对天数",
+        day_analysis.get("paired_day_count"),
+    )
+    return properties
+
+
+def verify_diet_page(
+    page: dict[str, Any],
+    day_analysis: dict[str, Any],
+) -> None:
+    properties = page.get("properties") or {}
+    version = rich_text_plain(properties.get("饮食分析版本"))
+    if version != DIET_ANALYTICS_VERSION:
+        raise NotionAPIError("Notion 回读饮食分析版本不一致")
+    expected = day_analysis.get("calories_mid_kcal")
+    actual = notion_property_number(properties, "热量中值kcal")
+    if expected is not None and (
+        actual is None or abs(float(actual) - float(expected)) > 0.11
+    ):
+        raise NotionAPIError("Notion 回读热量中值不一致")
+
+
+def refresh_diet_context(
+    token: str,
+    db_path: Path = DB_PATH,
+    *,
+    schema_checked: bool = False,
+) -> dict[str, Any]:
+    if not schema_checked:
+        ensure_notion_schema(token)
+    require_diet_source_schema(token)
+    pages = query_all_notion_daily_pages(token)
+    records = [notion_daily_page_record(page) for page in pages]
+    connection = connect(db_path)
+    try:
+        body_days = merge_body_days(records, local_body_days(connection))
+        analysis = analyze_diet_and_body(
+            records,
+            body_days,
+            fallback_weight_kg=float(PROFILE["initial_weight_kg"]),
+        )
+        store_diet_context(connection, records, analysis)
+    finally:
+        connection.close()
+
+    updated = 0
+    errors: list[dict[str, str]] = []
+    for day_analysis in analysis.get("daily") or []:
+        page_id = day_analysis.get("page_id")
+        if not page_id:
+            continue
+        try:
+            try:
+                notion_api(
+                    token,
+                    "PATCH",
+                    f"/pages/{page_id}",
+                    {"properties": diet_notion_properties(day_analysis, analysis)},
+                )
+            except NotionUnknownOutcome:
+                pass
+            page = notion_api(token, "GET", f"/pages/{page_id}")
+            verify_diet_page(page, day_analysis)
+            updated += 1
+        except Exception as error:
+            errors.append(
+                {
+                    "date": str(day_analysis.get("date") or ""),
+                    "error": f"{type(error).__name__}: {error}",
+                }
+            )
+    analysis["notion_writeback"] = {
+        "examined": len(analysis.get("daily") or []),
+        "updated": updated,
+        "failed": len(errors),
+        "errors": errors,
+    }
+    connection = connect(db_path)
+    cache_value(connection, "diet_analytics", analysis)
+    connection.commit()
+    connection.close()
+    return analysis
+
+
+def diet_refresh_status(analysis: dict[str, Any]) -> dict[str, Any]:
+    writeback = analysis.get("notion_writeback") or {}
+    pairing = analysis.get("body_pairing") or {}
+    return {
+        "refreshed": True,
+        "version": analysis.get("version"),
+        "day_count": analysis.get("day_count", 0),
+        "finalized_day_count": analysis.get("finalized_day_count", 0),
+        "duplicate_page_count": analysis.get("duplicate_page_count", 0),
+        "baseline_status": analysis.get("baseline_status"),
+        "body_pair_count": pairing.get("lag_pair_count", 0),
+        "examined": writeback.get("examined", 0),
+        "updated": writeback.get("updated", 0),
+        "failed": writeback.get("failed", 0),
+        "errors": writeback.get("errors") or [],
+    }
+
+
+def diet_menu_snapshot(
+    analysis: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return UI-safe aggregate data without Notion page identifiers."""
+
+    if not analysis:
+        return None
+    snapshot = {
+        key: value
+        for key, value in analysis.items()
+        if key not in {"daily", "duplicate_dates", "notion_writeback"}
+    }
+    writeback = analysis.get("notion_writeback") or {}
+    snapshot["notion_writeback"] = {
+        "examined": writeback.get("examined", 0),
+        "updated": writeback.get("updated", 0),
+        "failed": writeback.get("failed", 0),
+    }
+    return snapshot
+
+
+def diet_refresh_due(
+    db_path: Path = DB_PATH,
+    *,
+    max_age_seconds: int = DIET_REFRESH_INTERVAL_SECONDS,
+) -> bool:
+    connection = connect(db_path)
+    row = connection.execute(
+        "SELECT updated_at FROM component_cache WHERE key = 'diet_analytics'"
+    ).fetchone()
+    connection.close()
+    if not row:
+        return True
+    try:
+        updated = datetime.fromisoformat(row["updated_at"])
+        now = datetime.now().astimezone()
+        if updated.tzinfo is None:
+            updated = updated.astimezone()
+        return (now - updated).total_seconds() >= max_age_seconds
+    except (TypeError, ValueError):
+        return True
+
+
+def refresh_diet_if_due(
+    token: str,
+    db_path: Path = DB_PATH,
+    *,
+    force: bool = False,
+    schema_checked: bool = False,
+) -> dict[str, Any]:
+    if not force and not diet_refresh_due(db_path):
+        return {"refreshed": False, "reason": "cache_fresh"}
+    analysis = refresh_diet_context(
+        token,
+        db_path,
+        schema_checked=schema_checked,
+    )
+    return diet_refresh_status(analysis)
 
 
 def verify_notion_page(page: dict[str, Any], record: dict[str, Any]) -> None:
@@ -1334,6 +1876,7 @@ def sync_pending_direct(
     db_path: Path = DB_PATH,
     *,
     include_synced: bool = False,
+    force_diet_refresh: bool = False,
 ) -> dict[str, Any]:
     token = notion_token()
     if not token or not notion_configuration_ready():
@@ -1373,6 +1916,19 @@ def sync_pending_direct(
             message = f"{type(error).__name__}: {error}"
             mark_sync_failure(row["id"], message, db_path)
             failed.append({"id": row["id"], "error": message})
+    try:
+        diet = refresh_diet_if_due(
+            token,
+            db_path,
+            force=force_diet_refresh,
+            schema_checked=True,
+        )
+    except Exception as error:
+        diet = {
+            "refreshed": False,
+            "failed": 1,
+            "message": f"{type(error).__name__}: {error}",
+        }
     result = {
         "configured": True,
         "examined": len(rows),
@@ -1381,6 +1937,7 @@ def sync_pending_direct(
         "records": synced,
         "errors": failed,
         "schema": schema,
+        "diet": diet,
     }
     print(json.dumps({"event": "notion_sync", **result}, ensure_ascii=False))
     return result
@@ -1396,6 +1953,7 @@ def notion_status() -> dict[str, Any]:
             "detail_access": False,
             "daily_access": False,
             "analytics_schema_ready": False,
+            "diet_source_fields_ready": False,
         }
         print(json.dumps(result, ensure_ascii=False))
         return result
@@ -1405,6 +1963,7 @@ def notion_status() -> dict[str, Any]:
         "data_sources_configured": True,
     }
     schema_missing: dict[str, list[str]] = {}
+    daily_names: set[str] = set()
     for name, label, data_source_id, number_names, text_names in (
         (
             "detail_access",
@@ -1425,6 +1984,8 @@ def notion_status() -> dict[str, Any]:
             source = notion_api(token, "GET", f"/data_sources/{data_source_id}")
             access[name] = True
             existing = set((source.get("properties") or {}).keys())
+            if label == "daily":
+                daily_names = existing
             required = set(number_names) | set(text_names)
             missing = sorted(required - existing)
             if missing:
@@ -1434,6 +1995,14 @@ def notion_status() -> dict[str, Any]:
             access[f"{name}_error"] = str(error)
     access["analytics_schema_ready"] = not schema_missing
     access["analytics_schema_missing"] = schema_missing
+    if access.get("daily_access"):
+        diet_source_missing = sorted(
+            set(NOTION_DAILY_DIET_SOURCE_FIELDS) - daily_names
+        )
+    else:
+        diet_source_missing = list(NOTION_DAILY_DIET_SOURCE_FIELDS)
+    access["diet_source_fields_ready"] = not diet_source_missing
+    access["diet_source_fields_missing"] = diet_source_missing
     print(json.dumps(access, ensure_ascii=False))
     return access
 
@@ -1531,7 +2100,12 @@ def summary(db_path: Path = DB_PATH) -> None:
         notion_token() is not None and notion_configuration_ready()
     )
     result["notion_detail_url"] = str(NOTION_CONFIG.get("detail_url") or "")
+    result["notion_daily_url"] = str(NOTION_CONFIG.get("daily_url") or "")
     result["analytics_version"] = ANALYTICS_VERSION
+    result["diet_analytics_version"] = DIET_ANALYTICS_VERSION
+    result["diet_analytics"] = diet_menu_snapshot(
+        cached_value(connection, "diet_analytics")
+    )
     last_error = connection.execute(
         """
         SELECT sync_error, last_sync_attempt_at
@@ -1615,7 +2189,7 @@ def run_collector(scan_timeout: int, db_path: Path = DB_PATH) -> None:
                     and notion_token()
                     and notion_configuration_ready()
                 ):
-                    sync_pending_direct(db_path)
+                    sync_pending_direct(db_path, force_diet_refresh=True)
             if stopping:
                 process.terminate()
                 break
@@ -1624,6 +2198,32 @@ def run_collector(scan_timeout: int, db_path: Path = DB_PATH) -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        if notion_token() and notion_configuration_ready():
+            try:
+                token = notion_token()
+                if token:
+                    diet_status = refresh_diet_if_due(token, db_path)
+                    if diet_status.get("refreshed"):
+                        print(
+                            json.dumps(
+                                {"event": "diet_refresh", **diet_status},
+                                ensure_ascii=False,
+                            ),
+                            flush=True,
+                        )
+            except Exception as error:
+                print(
+                    json.dumps(
+                        {
+                            "event": "diet_refresh",
+                            "refreshed": False,
+                            "failed": 1,
+                            "message": f"{type(error).__name__}: {error}",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
         if not stopping:
             # Let the scale finish its display cycle before scanning again.
             time.sleep(20 if process.returncode == 0 else 8)
@@ -1680,7 +2280,7 @@ def run_connector_once(
                 and notion_token()
                 and notion_configuration_ready()
             ):
-                sync_pending_direct(db_path)
+                sync_pending_direct(db_path, force_diet_refresh=True)
     return process.wait()
 
 
@@ -1707,6 +2307,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--summary", action="store_true", help="输出本地状态摘要")
     parser.add_argument("--backfill-model", action="store_true", help="补算设备模型指标")
     parser.add_argument("--sync-now", action="store_true", help="由本组件立即直连 Notion")
+    parser.add_argument(
+        "--refresh-diet",
+        action="store_true",
+        help="读取每日饮食、更新联合分析并回读核验",
+    )
     parser.add_argument(
         "--resync-all",
         action="store_true",
@@ -1754,6 +2359,7 @@ def main() -> int:
             result.get("configured")
             and result.get("detail_access")
             and result.get("daily_access")
+            and result.get("diet_source_fields_ready")
         ):
             return 2
     elif args.ensure_notion_schema:
@@ -1776,9 +2382,47 @@ def main() -> int:
                 ensure_ascii=False,
             )
         )
+    elif args.refresh_diet:
+        token = notion_token()
+        if not token or not notion_configuration_ready():
+            print(
+                json.dumps(
+                    {
+                        "event": "diet_refresh",
+                        "configured": False,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        try:
+            analysis = refresh_diet_context(token, args.db)
+            result = diet_refresh_status(analysis)
+        except Exception as error:
+            result = {
+                "refreshed": False,
+                "failed": 1,
+                "message": f"{type(error).__name__}: {error}",
+            }
+        print(
+            json.dumps(
+                {"event": "diet_refresh", "configured": True, **result},
+                ensure_ascii=False,
+            )
+        )
+        if result.get("failed"):
+            return 2
     elif args.sync_now:
-        result = sync_pending_direct(args.db, include_synced=args.resync_all)
-        if not result.get("configured") or result.get("failed"):
+        result = sync_pending_direct(
+            args.db,
+            include_synced=args.resync_all,
+            force_diet_refresh=True,
+        )
+        if (
+            not result.get("configured")
+            or result.get("failed")
+            or (result.get("diet") or {}).get("failed")
+        ):
             return 2
     elif args.mark_synced:
         mark_synced(

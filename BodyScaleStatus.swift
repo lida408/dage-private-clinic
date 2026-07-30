@@ -10,7 +10,9 @@ private struct ScaleSnapshot: Decodable {
     let modelRuntimeReady: Bool?
     let notionDirectConfigured: Bool?
     let notionDetailURL: String?
+    let notionDailyURL: String?
     let lastSyncError: String?
+    let dietAnalytics: DietAnalytics?
     let latest: LatestMeasurement?
 
     private enum CodingKeys: String, CodingKey {
@@ -18,7 +20,106 @@ private struct ScaleSnapshot: Decodable {
         case modelRuntimeReady = "model_runtime_ready"
         case notionDirectConfigured = "notion_direct_configured"
         case notionDetailURL = "notion_detail_url"
+        case notionDailyURL = "notion_daily_url"
         case lastSyncError = "last_sync_error"
+        case dietAnalytics = "diet_analytics"
+    }
+}
+
+private struct DietAnalytics: Decodable {
+    let version: String?
+    let generatedAt: String?
+    let dayCount: Int
+    let finalizedDayCount: Int
+    let duplicatePageCount: Int
+    let baselineStatus: String
+    let latest: DietLatest?
+    let rolling: DietRolling?
+    let bodyPairing: DietBodyPairing?
+    let notes: [String]?
+    let disclaimer: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case version, latest, rolling, notes, disclaimer
+        case generatedAt = "generated_at"
+        case dayCount = "day_count"
+        case finalizedDayCount = "finalized_day_count"
+        case duplicatePageCount = "duplicate_page_count"
+        case baselineStatus = "baseline_status"
+        case bodyPairing = "body_pairing"
+    }
+}
+
+private struct DietLatest: Decodable {
+    let date: String
+    let isFinalized: Bool
+    let recordCompleteness: Double?
+    let mealCount: Int?
+    let caloriesLow: Double?
+    let caloriesHigh: Double?
+    let caloriesMid: Double?
+    let proteinLow: Double?
+    let proteinHigh: Double?
+    let proteinMid: Double?
+    let proteinPerKg: Double?
+    let trainingLogged: Bool?
+    let sleepLogged: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case date
+        case isFinalized = "is_finalized"
+        case recordCompleteness = "record_completeness"
+        case mealCount = "meal_count"
+        case caloriesLow = "calories_low"
+        case caloriesHigh = "calories_high"
+        case caloriesMid = "calories_mid_kcal"
+        case proteinLow = "protein_low_g"
+        case proteinHigh = "protein_high_g"
+        case proteinMid = "protein_mid_g"
+        case proteinPerKg = "protein_g_per_kg"
+        case trainingLogged = "training_logged"
+        case sleepLogged = "sleep_logged"
+    }
+}
+
+private struct DietRolling: Decodable {
+    let sevenDay: DietRollingWindow?
+    let fourteenDay: DietRollingWindow?
+
+    private enum CodingKeys: String, CodingKey {
+        case sevenDay = "seven_day"
+        case fourteenDay = "fourteen_day"
+    }
+}
+
+private struct DietRollingWindow: Decodable {
+    let validDays: Int
+    let caloriesMid: Double?
+    let proteinMid: Double?
+    let proteinPerKg: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case validDays = "valid_days"
+        case caloriesMid = "calories_mid_kcal"
+        case proteinMid = "protein_mid_g"
+        case proteinPerKg = "protein_g_per_kg"
+    }
+}
+
+private struct DietBodyPairing: Decodable {
+    let sameDayCount: Int
+    let lagPairCount: Int
+    let status: String
+    let calorieCorrelation: Double?
+    let proteinCorrelation: Double?
+    let explanation: String
+
+    private enum CodingKeys: String, CodingKey {
+        case status, explanation
+        case sameDayCount = "same_day_count"
+        case lagPairCount = "lag_pair_count"
+        case calorieCorrelation = "calorie_to_next_weight_correlation"
+        case proteinCorrelation = "protein_to_next_ffm_correlation"
     }
 }
 
@@ -312,6 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/BodyScaleAgent")
     private var notionURL: URL?
+    private var notionDailyURL: URL?
 
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
@@ -333,6 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let structureMenu = NSMenu(title: "结构指数与目标模拟")
     private let balanceMenu = NSMenu(title: "左右平衡分析")
     private let hydrationMenu = NSMenu(title: "水分与恢复信号")
+    private let dietMenu = NSMenu(title: "饮食与身体联合分析")
     private let qualityMenu = NSMenu(title: "测量可信度")
     private let accuracyMenu = NSMenu(title: "数值来源与准确性")
     private var timer: Timer?
@@ -460,6 +563,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         )
         qualityItem.submenu = qualityMenu
         menu.addItem(qualityItem)
+        let dietItem = NSMenuItem(
+            title: "饮食与身体联合分析",
+            action: nil,
+            keyEquivalent: ""
+        )
+        dietItem.submenu = dietMenu
+        menu.addItem(dietItem)
         let accuracyItem = NSMenuItem(
             title: "数值来源与准确性",
             action: nil,
@@ -477,6 +587,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             keyEquivalent: ""
         ).target = self
         menu.addItem(
+            withTitle: "打开 Notion 每日饮食",
+            action: #selector(openDailyNotion),
+            keyEquivalent: ""
+        ).target = self
+        menu.addItem(
             withTitle: "打开本地数据文件夹",
             action: #selector(openDataDirectory),
             keyEquivalent: ""
@@ -487,7 +602,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             keyEquivalent: ""
         ).target = self
         menu.addItem(
-            withTitle: "立即同步 Notion",
+            withTitle: "立即同步与分析 Notion",
             action: #selector(syncNotionNow),
             keyEquivalent: "s"
         ).target = self
@@ -517,6 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         guard let snapshot = readSnapshot() else {
             updateStatusBarTitle(latest: nil, collectorState: collectorState)
             syncItem.title = "Notion：本地数据未就绪"
+            updateDietMenu(nil)
             return
         }
         apply(snapshot, collectorState: collectorState)
@@ -524,6 +640,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private func apply(_ snapshot: ScaleSnapshot, collectorState: String) {
         notionURL = snapshot.notionDetailURL.flatMap(URL.init(string:))
+        notionDailyURL = snapshot.notionDailyURL.flatMap(URL.init(string:))
+        updateDietMenu(snapshot.dietAnalytics)
         guard let latest = snapshot.latest else {
             updateStatusBarTitle(latest: nil, collectorState: collectorState)
             measuredAtItem.title = "最近测量：暂无"
@@ -568,6 +686,147 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         lastSeenMeasurementID = latest.id
         didLoadInitialSnapshot = true
+    }
+
+    private func updateDietMenu(_ analytics: DietAnalytics?) {
+        dietMenu.removeAllItems()
+        guard let analytics else {
+            addReadOnlyItem("尚未读取每日饮食记录", to: dietMenu)
+            addReadOnlyItem("点击“立即同步与分析 Notion”刷新", to: dietMenu)
+            return
+        }
+
+        addReadOnlyItem("个人饮食基线：\(analytics.baselineStatus)", to: dietMenu)
+        addReadOnlyItem(
+            "有效完整日：\(analytics.finalizedDayCount) / \(analytics.dayCount)",
+            to: dietMenu
+        )
+
+        if let latest = analytics.latest {
+            dietMenu.addItem(.separator())
+            addReadOnlyItem(
+                "\(latest.date)：\(latest.isFinalized ? "已纳入滚动统计" : "记录进行中，暂不纳入")",
+                to: dietMenu
+            )
+            addReadOnlyItem(
+                dietRangeTitle(
+                    "热量估算",
+                    low: latest.caloriesLow,
+                    high: latest.caloriesHigh,
+                    midpoint: latest.caloriesMid,
+                    unit: "kcal"
+                ),
+                to: dietMenu
+            )
+            addReadOnlyItem(
+                dietRangeTitle(
+                    "蛋白质估算",
+                    low: latest.proteinLow,
+                    high: latest.proteinHigh,
+                    midpoint: latest.proteinMid,
+                    unit: "g"
+                ),
+                to: dietMenu
+            )
+            addReadOnlyItem(
+                formatted("蛋白质密度", latest.proteinPerKg, "g/kg", digits: 2),
+                to: dietMenu
+            )
+            if let completeness = latest.recordCompleteness {
+                addReadOnlyItem(
+                    String(
+                        format: "结构化记录完整度：%.0f 分 · 已记 %d 餐",
+                        completeness,
+                        latest.mealCount ?? 0
+                    ),
+                    to: dietMenu
+                )
+            }
+            addReadOnlyItem(
+                "训练：\(latest.trainingLogged == true ? "已记录" : "未记录") · 睡眠：\(latest.sleepLogged == true ? "已记录" : "未记录")",
+                to: dietMenu
+            )
+        }
+
+        if let seven = analytics.rolling?.sevenDay {
+            dietMenu.addItem(.separator())
+            addReadOnlyItem(
+                "近 7 日有效样本：\(seven.validDays) 天",
+                to: dietMenu
+            )
+            addReadOnlyItem(
+                formatted("近 7 日热量中值均值", seven.caloriesMid, "kcal", digits: 0),
+                to: dietMenu
+            )
+            addReadOnlyItem(
+                formatted("近 7 日蛋白质中值均值", seven.proteinMid, "g", digits: 1),
+                to: dietMenu
+            )
+            addReadOnlyItem(
+                formatted("近 7 日蛋白质密度", seven.proteinPerKg, "g/kg", digits: 2),
+                to: dietMenu
+            )
+        }
+
+        if let pairing = analytics.bodyPairing {
+            dietMenu.addItem(.separator())
+            addReadOnlyItem("联合分析：\(pairing.status)", to: dietMenu)
+            addReadOnlyItem(
+                "同日配对 \(pairing.sameDayCount) 天 · 前日→次日配对 \(pairing.lagPairCount) 组",
+                to: dietMenu
+            )
+            addReadOnlyItem(pairing.explanation, to: dietMenu)
+            if let correlation = pairing.calorieCorrelation {
+                addReadOnlyItem(
+                    String(format: "热量—次晨体重变化相关：r=%+.2f", correlation),
+                    to: dietMenu
+                )
+            }
+            if let correlation = pairing.proteinCorrelation {
+                addReadOnlyItem(
+                    String(format: "蛋白质—次日去脂体重变化相关：r=%+.2f", correlation),
+                    to: dietMenu
+                )
+            }
+        }
+
+        if analytics.duplicatePageCount > 0 {
+            dietMenu.addItem(.separator())
+            addReadOnlyItem(
+                "提示：发现 \(analytics.duplicatePageCount) 个重复页面，已择优读取，未删除",
+                to: dietMenu
+            )
+        }
+        for note in analytics.notes ?? [] {
+            addReadOnlyItem("提示：\(note)", to: dietMenu)
+        }
+        if let disclaimer = analytics.disclaimer {
+            dietMenu.addItem(.separator())
+            addReadOnlyItem(disclaimer, to: dietMenu)
+        }
+    }
+
+    private func dietRangeTitle(
+        _ label: String,
+        low: Double?,
+        high: Double?,
+        midpoint: Double?,
+        unit: String
+    ) -> String {
+        if let low, let high, let midpoint {
+            return String(
+                format: "%@：%.0f–%.0f %@（中值 %.0f）",
+                label,
+                low,
+                high,
+                unit,
+                midpoint
+            )
+        }
+        if let midpoint {
+            return String(format: "%@：中值 %.0f %@", label, midpoint, unit)
+        }
+        return "\(label)：尚无数值"
     }
 
     private func updateImpedanceMenus(_ latest: LatestMeasurement) {
@@ -1231,6 +1490,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         NSWorkspace.shared.open(notionURL)
     }
 
+    @objc private func openDailyNotion() {
+        guard let notionDailyURL else { return }
+        NSWorkspace.shared.open(notionDailyURL)
+    }
+
     @objc private func openDataDirectory() {
         NSWorkspace.shared.open(installDirectory.appendingPathComponent("data"))
     }
@@ -1247,7 +1511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func syncNotionNow() {
         let agent = installDirectory.appendingPathComponent("scale_agent.py")
         guard FileManager.default.fileExists(atPath: agent.path) else { return }
-        syncItem.title = "Notion：正在由组件直连同步…"
+        syncItem.title = "Notion：正在同步并刷新联合分析…"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = [agent.path, "--sync-now"]
