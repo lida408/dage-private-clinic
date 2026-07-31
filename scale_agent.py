@@ -53,7 +53,7 @@ BODYCOMP_PYTHON_CANDIDATES = (
     Path("/opt/homebrew/bin/python3.12"),
 )
 DEFAULT_CONFIG: dict[str, Any] = {
-    "device": {"mac": "", "name": "HUAWEI Scale 3 Pro"},
+    "device": {"mac": "", "name": "Scale 3 Pro"},
     "profile": {
         "sex": "male",
         "birth_year": 1990,
@@ -89,12 +89,12 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
 CONFIG = load_config()
 DEVICE = CONFIG["device"]
 DEVICE_MAC = str(DEVICE.get("mac") or "").upper()
-DEVICE_NAME = str(DEVICE.get("name") or "HUAWEI Scale 3 Pro")
+DEVICE_NAME = str(DEVICE.get("name") or "Scale 3 Pro")
 PROFILE = CONFIG["profile"]
 NOTION_CONFIG = CONFIG["notion"]
 ALGORITHM_VERSION = "vendor-bodycomposition-replay-v1"
 MODEL_EXPLANATION = (
-    "华为运动健康本地体成分模型重放；体重、双频阻抗和心率来自秤，"
+    "本地设备厂商体成分模型重放；体重、双频阻抗和心率来自秤，"
     "其余体成分为模型估算，非医疗诊断。"
 )
 NOTION_API_BASE = "https://api.notion.com/v1"
@@ -333,7 +333,7 @@ def measurement_id(event: dict[str, Any]) -> str:
 
 
 def profile_age(measured_at: str) -> int:
-    """Return Huawei's integer age input for the date of the measurement."""
+    """Return the device model's integer age input for the measurement date."""
     measured = datetime.fromisoformat(measured_at)
     return max(18, measured.year - int(PROFILE["birth_year"]))
 
@@ -418,7 +418,7 @@ def calculate_vendor_model(
         result = json.loads(completed.stdout)
     except json.JSONDecodeError as error:
         return None, "error", f"模型输出不是 JSON：{error}"
-    # The exported Huawei function returns 2 for a successful eight-electrode,
+    # The exported device function returns 2 for a successful eight-electrode,
     # dual-frequency calculation (and 0 for another valid calculation mode).
     if int(result.get("status", -1)) not in {0, 2}:
         return None, "error", f"设备模型返回状态 {result.get('status')}"
@@ -590,6 +590,20 @@ def notion_record(
         record["low_frequency_segments"] = segments.get("low") or {}
         record["high_frequency_segments"] = segments.get("high") or {}
     return record
+
+
+def measurement_attempt_record(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        reasons = json.loads(row["quality_reasons_json"] or "[]")
+    except (json.JSONDecodeError, TypeError):
+        reasons = ["quality_reason_unavailable"]
+    return {
+        "id": row["id"],
+        "measured_at": row["measured_at"],
+        "accepted": bool(row["accepted"]),
+        "quality": row["quality"],
+        "reasons": reasons,
+    }
 
 
 def analytics_measurement(row: sqlite3.Row) -> dict[str, Any]:
@@ -2149,7 +2163,16 @@ def summary(db_path: Path = DB_PATH) -> None:
          ORDER BY measured_at DESC LIMIT 1
         """
     ).fetchone()
+    latest_attempt = connection.execute(
+        """
+        SELECT * FROM measurements
+         ORDER BY measured_at DESC, recorded_at DESC LIMIT 1
+        """
+    ).fetchone()
     result = dict(row)
+    result["latest_attempt"] = (
+        measurement_attempt_record(latest_attempt) if latest_attempt else None
+    )
     result["latest"] = (
         notion_record(
             latest,
@@ -2198,10 +2221,16 @@ def run_collector(scan_timeout: int, db_path: Path = DB_PATH) -> None:
         raise SystemExit(f"连接器不存在：{CONNECTOR_PATH}；请先运行 build.sh")
 
     stopping = False
+    active_process: subprocess.Popen[str] | None = None
 
     def stop(_signum: int, _frame: Any) -> None:
-        nonlocal stopping
+        nonlocal stopping, active_process
         stopping = True
+        if active_process is not None and active_process.poll() is None:
+            try:
+                active_process.terminate()
+            except ProcessLookupError:
+                pass
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -2243,6 +2272,7 @@ def run_collector(scan_timeout: int, db_path: Path = DB_PATH) -> None:
             text=True,
             bufsize=1,
         )
+        active_process = process
         assert process.stdout is not None
         for line in process.stdout:
             print(line, end="", flush=True)
@@ -2267,6 +2297,7 @@ def run_collector(scan_timeout: int, db_path: Path = DB_PATH) -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        active_process = None
         if notion_token() and notion_configuration_ready():
             try:
                 token = notion_token()

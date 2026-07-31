@@ -5,7 +5,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
 
-static NSString *const kDefaultScaleName = @"HUAWEI Scale 3 Pro";
+static NSString *const kDefaultScaleName = @"Scale 3 Pro";
 static NSString *const kDefaultScaleMAC = @"";
 
 static NSString *const kServiceHandshake = @"181C";
@@ -240,7 +240,7 @@ static NSArray<NSData *> *ProtocolFrames(uint8_t head, NSData *payload) {
         bytes[2] = (uint8_t)((((count - 1) & 0x0F) << 4) | (index & 0x0F));
         if (chunkLength) memcpy(bytes + 3, payloadBytes + offset, chunkLength);
 
-        // The Huawei sender computes CRC-16/0x1021 over the whole allocated
+        // The device sender computes CRC-16/0x1021 over the whole allocated
         // frame while the two trailing CRC bytes are still zero.
         uint16_t crc = CRC16Device(bytes, frame.length);
         bytes[frame.length - 2] = (uint8_t)(crc & 0xFF);
@@ -869,7 +869,7 @@ typedef NS_ENUM(NSInteger, ScaleStage) {
     NSMutableData *profile = [NSMutableData dataWithLength:70];
     uint8_t *bytes = profile.mutableBytes;
 
-    // Bytes 0...29 and 30...61 are Huawei/account identifiers. The official
+    // Bytes 0...29 and 30...61 are device/account identifiers. The official
     // offline path uses ASCII "0" as the local HUID and zero-pads the rest.
     bytes[0] = '0';
     bytes[62] = (uint8_t)self.profileSex;

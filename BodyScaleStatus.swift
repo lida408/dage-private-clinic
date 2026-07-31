@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import UserNotifications
 
@@ -13,6 +14,7 @@ private struct ScaleSnapshot: Decodable {
     let notionDailyURL: String?
     let lastSyncError: String?
     let dietAnalytics: DietAnalytics?
+    let latestAttempt: MeasurementAttempt?
     let latest: LatestMeasurement?
 
     private enum CodingKeys: String, CodingKey {
@@ -23,6 +25,20 @@ private struct ScaleSnapshot: Decodable {
         case notionDailyURL = "notion_daily_url"
         case lastSyncError = "last_sync_error"
         case dietAnalytics = "diet_analytics"
+        case latestAttempt = "latest_attempt"
+    }
+}
+
+private struct MeasurementAttempt: Decodable {
+    let id: String
+    let measuredAt: String
+    let accepted: Bool
+    let quality: String
+    let reasons: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, accepted, quality, reasons
+        case measuredAt = "measured_at"
     }
 }
 
@@ -449,13 +465,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let installDirectory =
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/BodyScaleAgent")
+    private let collectorLaunchAgentLabel = "com.loopengine.body-scale-agent"
     private var notionURL: URL?
     private var notionDailyURL: URL?
 
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
     private let collectorItem = NSMenuItem(title: "采集状态：正在启动", action: nil, keyEquivalent: "")
-    private let measuredAtItem = NSMenuItem(title: "最近测量：暂无", action: nil, keyEquivalent: "")
+    private let measurementAttemptItem = NSMenuItem(
+        title: "刚才测量：正在检查",
+        action: nil,
+        keyEquivalent: ""
+    )
+    private let measuredAtItem = NSMenuItem(title: "最近有效测量：暂无", action: nil, keyEquivalent: "")
     private let bodyOverviewItem = NSMenuItem(title: "身体：暂无测量", action: nil, keyEquivalent: "")
     private let dietOverviewItem = NSMenuItem(title: "今日饮食：正在读取", action: nil, keyEquivalent: "")
     private let weightItem = NSMenuItem(title: "体重：—", action: nil, keyEquivalent: "")
@@ -487,6 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        ensureCollectorServiceRunning()
         configureStatusItem()
         configureMenu()
         configureNotifications()
@@ -530,7 +553,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         menu.addItem(titleItem)
         menu.addItem(collectorItem)
         menu.addItem(.separator())
-        [measuredAtItem, bodyOverviewItem, dietOverviewItem]
+        measurementAttemptItem.isHidden = true
+        [measurementAttemptItem, measuredAtItem, bodyOverviewItem, dietOverviewItem]
             .forEach {
                 $0.isEnabled = false
                 menu.addItem($0)
@@ -677,6 +701,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             action: #selector(openDataDirectory),
             keyEquivalent: ""
         ).target = self
+        menu.addItem(.separator())
+        menu.addItem(
+            withTitle: "退出达哥的私人黑诊所",
+            action: #selector(quitApplication),
+            keyEquivalent: "q"
+        ).target = self
         statusItem.menu = menu
     }
 
@@ -708,9 +738,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         notionURL = snapshot.notionDetailURL.flatMap(URL.init(string:))
         notionDailyURL = snapshot.notionDailyURL.flatMap(URL.init(string:))
         updateDietMenu(snapshot.dietAnalytics)
+        updateMeasurementAttempt(snapshot.latestAttempt)
         guard let latest = snapshot.latest else {
             updateStatusBarTitle(latest: nil, collectorState: collectorState)
-            measuredAtItem.title = "最近测量：暂无"
+            measuredAtItem.title = "最近有效测量：暂无"
             bodyOverviewItem.title = "身体：暂无测量"
             syncItem.title = "Notion：暂无待同步记录"
             didLoadInitialSnapshot = true
@@ -719,7 +750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         let fatTitle = latest.scaleBodyFatPercent.map { String(format: "%.1f%%", $0) } ?? "—"
         updateStatusBarTitle(latest: latest, collectorState: collectorState)
-        measuredAtItem.title = "最近测量：\(formatDate(latest.measuredAt))"
+        measuredAtItem.title = "最近有效测量：\(formatDate(latest.measuredAt))"
         let fatOverview = latest.scaleBodyFatPercent.map {
             String(format: "%.1f%%", $0)
         } ?? "—"
@@ -765,6 +796,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         lastSeenMeasurementID = latest.id
         didLoadInitialSnapshot = true
+    }
+
+    private func updateMeasurementAttempt(_ attempt: MeasurementAttempt?) {
+        guard let attempt, !attempt.accepted else {
+            measurementAttemptItem.isHidden = true
+            return
+        }
+        measurementAttemptItem.title =
+            "刚才测量未通过（\(formatDate(attempt.measuredAt))）：\(measurementFailureMessage(attempt.reasons))"
+        measurementAttemptItem.isHidden = false
+    }
+
+    private func measurementFailureMessage(_ reasons: [String]) -> String {
+        let reasonSet = Set(reasons)
+        if !reasonSet.isDisjoint(
+            with: [
+                "body_fat_missing_or_implausible",
+                "low_frequency_impedance_implausible",
+                "high_frequency_impedance_implausible",
+            ]
+        ) {
+            return "手脚电极接触不完整"
+        }
+        if !reasonSet.isDisjoint(
+            with: [
+                "not_complete_dual_frequency_packet",
+                "unexpected_packet_length",
+                "missing_impedance_channels",
+            ]
+        ) {
+            return "未完成八电极测量"
+        }
+        if !reasonSet.isDisjoint(
+            with: [
+                "weight_out_of_human_range",
+                "weight_far_from_recent_profile",
+            ]
+        ) {
+            return "重量信号异常"
+        }
+        if reasonSet.contains("missing_measurement_timestamp") {
+            return "测量时间异常"
+        }
+        return "数据未通过质量校验"
     }
 
     private func updateDietMenu(_ analytics: DietAnalytics?) {
@@ -1592,6 +1667,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             } else {
                 statusItem.button?.title = " 测量已保存"
             }
+        case "正在校验测量":
+            statusItem.button?.title = " 正在校验…"
+        case "测量未通过":
+            statusItem.button?.title = " 测量未通过"
         case "采集异常", "后台服务未启动":
             statusItem.button?.title = " 采集异常"
         default:
@@ -1657,7 +1736,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 return "正在连接"
             case "ready":
                 return "请赤脚站上秤并拉起手柄"
-            case "measurement", "stored_measurement":
+            case "measurement":
+                return "正在校验测量"
+            case "stored_measurement":
+                if let accepted = object["accepted"] as? Bool, !accepted {
+                    return "测量未通过"
+                }
                 return "测量已保存"
             case "error", "receive_error", "decrypt_failed":
                 return "采集异常"
@@ -1666,6 +1750,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
         }
         return "等待体脂秤"
+    }
+
+    private var launchDomain: String {
+        "gui/\(getuid())"
+    }
+
+    @discardableResult
+    private func runLaunchctl(_ arguments: [String]) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    private func ensureCollectorServiceRunning() {
+        let service = "\(launchDomain)/\(collectorLaunchAgentLabel)"
+        if runLaunchctl(["print", service]) {
+            return
+        }
+        let launchAgent = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(
+                "Library/LaunchAgents/\(collectorLaunchAgentLabel).plist"
+            )
+        guard FileManager.default.fileExists(atPath: launchAgent.path) else {
+            return
+        }
+        _ = runLaunchctl(["bootstrap", launchDomain, launchAgent.path])
+        _ = runLaunchctl(["enable", service])
+        _ = runLaunchctl(["kickstart", service])
     }
 
     private func formatDate(_ value: String) -> String {
@@ -1736,6 +1857,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func openDataDirectory() {
         NSWorkspace.shared.open(installDirectory.appendingPathComponent("data"))
+    }
+
+    @objc private func quitApplication() {
+        timer?.invalidate()
+        _ = runLaunchctl([
+            "bootout",
+            "\(launchDomain)/\(collectorLaunchAgentLabel)",
+        ])
+        NSApp.terminate(nil)
     }
 
     @objc private func setupNotionDirect() {

@@ -20,7 +20,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="配置达哥的私人黑诊所连接器")
     result.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     result.add_argument("--device-mac", required=True)
-    result.add_argument("--device-name", default="HUAWEI Scale 3 Pro")
+    result.add_argument("--device-name", default="Scale 3 Pro")
     result.add_argument("--sex", choices=("male", "female"), required=True)
     result.add_argument("--birth-year", type=int, required=True)
     result.add_argument("--height", type=float, required=True)
@@ -66,7 +66,7 @@ def main() -> int:
     config["device"].update(
         {
             "mac": mac,
-            "name": arguments.device_name.strip() or "HUAWEI Scale 3 Pro",
+            "name": arguments.device_name.strip() or "Scale 3 Pro",
         }
     )
     config["profile"].update(

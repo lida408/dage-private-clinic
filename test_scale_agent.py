@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 
+import io
 import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,6 +57,44 @@ class ScaleAgentTests(unittest.TestCase):
         self.assertIn("weight_far_from_recent_profile", result["reasons"])
         rows = self.rows()
         self.assertEqual(rows[0]["sync_status"], "rejected")
+
+    def test_summary_separates_latest_attempt_from_latest_valid_measurement(self) -> None:
+        scale_agent.ingest(self.stable, self.db_path)
+        rejected = dict(self.transient)
+        rejected["timestamp"] = "2026-01-16T07:29:00"
+        scale_agent.ingest(rejected, self.db_path)
+        output = io.StringIO()
+
+        with patch.object(
+            scale_agent,
+            "bodycomp_runtime_status",
+            return_value=(False, "test"),
+        ), patch.object(
+            scale_agent,
+            "configuration_status",
+            return_value=(True, []),
+        ), patch.object(
+            scale_agent,
+            "notion_token",
+            return_value=None,
+        ), redirect_stdout(output):
+            scale_agent.summary(self.db_path)
+
+        payload = json.loads(output.getvalue())
+        self.assertEqual(
+            payload["latest"]["measured_at"],
+            "2026-01-15T07:30:00+08:00",
+        )
+        self.assertFalse(payload["latest_attempt"]["accepted"])
+        self.assertEqual(
+            payload["latest_attempt"]["measured_at"],
+            "2026-01-16T07:29:00+08:00",
+        )
+        self.assertIn(
+            "not_complete_dual_frequency_packet",
+            payload["latest_attempt"]["reasons"],
+        )
+        self.assertNotIn("weight_kg", payload["latest_attempt"])
 
     def test_mark_synced_requires_an_accepted_record(self) -> None:
         result = scale_agent.ingest(self.stable, self.db_path)

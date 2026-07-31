@@ -6,8 +6,9 @@ app_dir="$PWD/build/达哥的私人黑诊所.app"
 contents="$app_dir/Contents"
 executable="$contents/MacOS/BodyScaleStatus"
 
-mkdir -p "$contents/MacOS"
+mkdir -p "$contents/MacOS" "$contents/Resources"
 cp BodyScaleStatus-Info.plist "$contents/Info.plist"
+cp Assets/AppIcon.icns "$contents/Resources/AppIcon.icns"
 
 xcrun swiftc \
   -swift-version 5 \
