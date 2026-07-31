@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 
+import io
 import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import scale_agent
 
@@ -54,6 +57,44 @@ class ScaleAgentTests(unittest.TestCase):
         self.assertIn("weight_far_from_recent_profile", result["reasons"])
         rows = self.rows()
         self.assertEqual(rows[0]["sync_status"], "rejected")
+
+    def test_summary_separates_latest_attempt_from_latest_valid_measurement(self) -> None:
+        scale_agent.ingest(self.stable, self.db_path)
+        rejected = dict(self.transient)
+        rejected["timestamp"] = "2026-01-16T07:29:00"
+        scale_agent.ingest(rejected, self.db_path)
+        output = io.StringIO()
+
+        with patch.object(
+            scale_agent,
+            "bodycomp_runtime_status",
+            return_value=(False, "test"),
+        ), patch.object(
+            scale_agent,
+            "configuration_status",
+            return_value=(True, []),
+        ), patch.object(
+            scale_agent,
+            "notion_token",
+            return_value=None,
+        ), redirect_stdout(output):
+            scale_agent.summary(self.db_path)
+
+        payload = json.loads(output.getvalue())
+        self.assertEqual(
+            payload["latest"]["measured_at"],
+            "2026-01-15T07:30:00+08:00",
+        )
+        self.assertFalse(payload["latest_attempt"]["accepted"])
+        self.assertEqual(
+            payload["latest_attempt"]["measured_at"],
+            "2026-01-16T07:29:00+08:00",
+        )
+        self.assertIn(
+            "not_complete_dual_frequency_packet",
+            payload["latest_attempt"]["reasons"],
+        )
+        self.assertNotIn("weight_kg", payload["latest_attempt"])
 
     def test_mark_synced_requires_an_accepted_record(self) -> None:
         result = scale_agent.ingest(self.stable, self.db_path)
@@ -209,6 +250,216 @@ class ScaleAgentTests(unittest.TestCase):
         self.assertEqual(
             properties["个人基线状态"]["rich_text"][0]["text"]["content"],
             "建立基线",
+        )
+
+    def test_daily_page_parser_reads_nutrition_meals_and_training(self) -> None:
+        page = {
+            "id": "daily-page",
+            "url": "https://example.invalid/daily-page",
+            "last_edited_time": "2026-01-15T12:00:00.000Z",
+            "properties": {
+                "日期": {"date": {"start": "2026-01-15"}},
+                "估算热量下限": {"number": 1800},
+                "估算热量上限": {"number": 2000},
+                "估算蛋白质下限g": {"number": 130},
+                "估算蛋白质上限g": {"number": 150},
+                "体重kg": {"number": 75},
+                "去脂体重kg": {"number": 62},
+                "骨骼肌量kg": {"number": 34},
+                "早餐": {"rich_text": [{"plain_text": "synthetic breakfast"}]},
+                "午餐": {"rich_text": [{"plain_text": "synthetic lunch"}]},
+                "晚餐": {"rich_text": []},
+                "加餐": {"rich_text": []},
+                "训练": {
+                    "rich_text": [
+                        {"plain_text": "完成深蹲 80kg × 5次 × 5组"}
+                    ]
+                },
+                "睡眠": {"rich_text": []},
+            },
+        }
+
+        record = scale_agent.notion_daily_page_record(page)
+
+        self.assertEqual(record["date"], "2026-01-15")
+        self.assertEqual(record["calories_low"], 1800)
+        self.assertEqual(record["protein_high_g"], 150)
+        self.assertEqual(record["fat_free_mass_kg"], 62)
+        self.assertTrue(record["breakfast_logged"])
+        self.assertFalse(record["dinner_logged"])
+        self.assertTrue(record["training_logged"])
+        self.assertEqual(record["breakfast_text"], "synthetic breakfast")
+        self.assertEqual(record["training_text"], "完成深蹲 80kg × 5次 × 5组")
+        self.assertNotIn("sleep_text", record)
+
+    def test_daily_page_parser_does_not_count_training_plans(self) -> None:
+        page = {
+            "properties": {
+                "日期": {"date": {"start": "2026-01-15"}},
+                "训练": {
+                    "rich_text": [
+                        {"plain_text": "计划快走 60分钟；健身房未进行"}
+                    ]
+                },
+            }
+        }
+
+        record = scale_agent.notion_daily_page_record(page)
+
+        self.assertEqual(record["training_text"], "计划快走 60分钟；健身房未进行")
+        self.assertFalse(record["training_logged"])
+
+    def test_local_body_days_override_historic_notion_values(self) -> None:
+        notion = [
+            {
+                "date": "2026-01-15",
+                "page_id": "daily-page",
+                "weight_kg": 75,
+                "fat_free_mass_kg": 60,
+                "skeletal_muscle_mass_kg": 32,
+            }
+        ]
+        local = [
+            {
+                "date": "2026-01-15",
+                "weight_kg": 74.8,
+                "fat_free_mass_kg": 61.2,
+                "skeletal_muscle_mass_kg": 33.1,
+            }
+        ]
+
+        merged = scale_agent.merge_body_days(notion, local)
+
+        self.assertEqual(len(merged), 1)
+        self.assertAlmostEqual(merged[0]["weight_kg"], 74.8)
+        self.assertAlmostEqual(merged[0]["fat_free_mass_kg"], 61.2)
+
+    def test_diet_properties_are_additive_and_never_stringify_none(self) -> None:
+        day = {
+            "date": "2026-01-15",
+            "is_finalized": False,
+            "baseline_status": "建立饮食基线",
+            "record_completeness": 50,
+            "calories_mid_kcal": None,
+            "protein_mid_g": None,
+            "protein_g_per_kg": None,
+            "paired_day_count": 0,
+            "rolling_7": {"calories_mid_kcal": None, "protein_mid_g": None},
+        }
+        overall = {
+            "latest": {"date": "2026-01-15"},
+            "body_pairing": {"explanation": None},
+        }
+
+        properties = scale_agent.diet_notion_properties(day, overall)
+
+        self.assertEqual(
+            properties["饮食身体联合分析"]["rich_text"][0]["text"]["content"],
+            "联合样本积累中",
+        )
+        self.assertNotIn("热量中值kcal", properties)
+        self.assertEqual(properties["饮食身体配对天数"]["number"], 0)
+        self.assertTrue(
+            set(properties).issubset(
+                set(scale_agent.NOTION_DAILY_ANALYTICS_NUMBERS)
+                | set(scale_agent.NOTION_DAILY_ANALYTICS_TEXT)
+            )
+        )
+
+    def test_diet_menu_snapshot_removes_page_identifiers(self) -> None:
+        analysis = {
+            "version": "synthetic",
+            "day_count": 1,
+            "daily": [
+                {
+                    "date": "2026-01-15",
+                    "page_id": "private-page-id",
+                    "page_url": "https://example.invalid/private",
+                }
+            ],
+            "duplicate_dates": ["2026-01-15"],
+            "latest": {
+                "date": "2026-01-15",
+                "breakfast": "synthetic breakfast",
+                "page_id": "private-latest-id",
+            },
+            "latest_training": {
+                "date": "2026-01-15",
+                "training": "完成深蹲 80kg × 5次 × 5组",
+                "page_url": "https://example.invalid/latest-training",
+            },
+            "recent_records": [
+                {
+                    "date": "2026-01-15",
+                    "training": "完成深蹲 80kg × 5次 × 5组",
+                    "page_id": "private-recent-id",
+                }
+            ],
+            "notion_writeback": {
+                "examined": 1,
+                "updated": 1,
+                "failed": 0,
+                "errors": [{"date": "2026-01-15", "error": "synthetic"}],
+            },
+        }
+
+        snapshot = scale_agent.diet_menu_snapshot(analysis)
+
+        self.assertIsNotNone(snapshot)
+        encoded = json.dumps(snapshot, ensure_ascii=False)
+        self.assertNotIn("private-page-id", encoded)
+        self.assertNotIn("private-latest-id", encoded)
+        self.assertNotIn("private-recent-id", encoded)
+        self.assertNotIn("page_url", encoded)
+        self.assertNotIn("errors", encoded)
+        self.assertIn("完成深蹲", encoded)
+        self.assertEqual(snapshot["notion_writeback"]["updated"], 1)
+
+    def test_read_only_diet_refresh_never_runs_schema_or_page_writeback(self) -> None:
+        page = {
+            "id": "daily-page",
+            "url": "https://example.invalid/daily-page",
+            "last_edited_time": "2026-01-15T12:00:00.000Z",
+            "properties": {
+                "日期": {"date": {"start": "2026-01-15"}},
+                "估算热量下限": {"number": 1800},
+                "估算热量上限": {"number": 2000},
+                "估算蛋白质下限g": {"number": 130},
+                "估算蛋白质上限g": {"number": 150},
+                "早餐": {"rich_text": [{"plain_text": "synthetic breakfast"}]},
+                "午餐": {"rich_text": [{"plain_text": "synthetic lunch"}]},
+                "晚餐": {"rich_text": [{"plain_text": "synthetic dinner"}]},
+                "加餐": {"rich_text": []},
+                "训练": {
+                    "rich_text": [
+                        {"plain_text": "完成深蹲 80kg × 5次 × 5组"}
+                    ]
+                },
+                "睡眠": {"rich_text": []},
+            },
+        }
+        with patch.object(scale_agent, "ensure_notion_schema") as ensure_schema, patch.object(
+            scale_agent, "require_diet_source_schema"
+        ) as require_source, patch.object(
+            scale_agent, "query_all_notion_daily_pages", return_value=[page]
+        ):
+            analysis = scale_agent.refresh_diet_context(
+                "synthetic-token",
+                self.db_path,
+                writeback=False,
+            )
+
+        ensure_schema.assert_not_called()
+        require_source.assert_called_once_with("synthetic-token")
+        self.assertTrue(analysis["notion_writeback"]["skipped"])
+        cached = scale_agent.connect(self.db_path)
+        try:
+            value = scale_agent.cached_value(cached, "diet_analytics")
+        finally:
+            cached.close()
+        self.assertEqual(
+            value["latest_training"]["training"],
+            "完成深蹲 80kg × 5次 × 5组",
         )
 
 

@@ -6,37 +6,19 @@ cd -- "$(dirname -- "$0")"
 mkdir -p data "$HOME/Library/LaunchAgents"
 
 label="com.loopengine.body-scale-agent"
-legacy_label="com.loopengine.huawei-scale-agent"
 target="$HOME/Library/LaunchAgents/$label.plist"
-legacy_target="$HOME/Library/LaunchAgents/$legacy_label.plist"
 install_dir="$HOME/Library/Application Support/BodyScaleAgent"
-legacy_install_dir="$HOME/Library/Application Support/HuaweiScaleAgent"
-legacy_status_label="com.loopengine.huawei-scale-status"
 
 launchctl bootout "gui/$UID/$label" >/dev/null 2>&1 || true
-launchctl bootout "gui/$UID/$legacy_label" >/dev/null 2>&1 || true
-launchctl bootout "gui/$UID/$legacy_status_label" >/dev/null 2>&1 || true
-
-if [[ -d "$legacy_install_dir" && ! -e "$install_dir" ]]; then
-  mv "$legacy_install_dir" "$install_dir"
-fi
 mkdir -p "$install_dir/data"
 
-if [[ -d "$legacy_install_dir" ]]; then
-  [[ -f "$install_dir/config.json" || ! -f "$legacy_install_dir/config.json" ]] ||
-    cp "$legacy_install_dir/config.json" "$install_dir/config.json"
-  [[ -f "$install_dir/data/scale.sqlite3" || ! -f "$legacy_install_dir/data/scale.sqlite3" ]] ||
-    cp "$legacy_install_dir/data/scale.sqlite3" "$install_dir/data/scale.sqlite3"
-  [[ -d "$install_dir/bodycomp" || ! -d "$legacy_install_dir/bodycomp" ]] ||
-    ditto "$legacy_install_dir/bodycomp" "$install_dir/bodycomp"
-fi
-
-cp body-scale scale_agent.py body_analytics.py configure.py \
+cp body-scale scale_agent.py body_analytics.py diet_analytics.py configure.py \
   setup-notion-direct.command "$install_dir/"
 chmod +x \
   "$install_dir/body-scale" \
   "$install_dir/scale_agent.py" \
   "$install_dir/body_analytics.py" \
+  "$install_dir/diet_analytics.py" \
   "$install_dir/configure.py" \
   "$install_dir/setup-notion-direct.command"
 if [[ -f config.json ]]; then
@@ -79,38 +61,18 @@ launchctl kickstart -k "gui/$UID/$label"
 "$install_dir/scale_agent.py" --backfill-model || true
 ./install-status-component.command
 
-new_service="com.loopengine.body-scale.notion"
-legacy_service="com.loopengine.huawei-scale.notion"
-if ! /usr/bin/security find-generic-password -a "$USER" -s "$new_service" \
-  >/dev/null 2>&1; then
-  legacy_token=$(/usr/bin/security find-generic-password \
-    -a "$USER" -s "$legacy_service" -w 2>/dev/null || true)
-  if [[ -n "$legacy_token" ]]; then
-    printf '%s\n%s\n' "$legacy_token" "$legacy_token" |
-      /usr/bin/security add-generic-password \
-      -U -a "$USER" -s "$new_service" \
-      -l "达哥的私人黑诊所 Notion integration" -w >/dev/null
-    unset legacy_token
-  fi
-fi
-if /usr/bin/security find-generic-password -a "$USER" -s "$new_service" \
+keychain_service="com.loopengine.body-scale.notion"
+if /usr/bin/security find-generic-password -a "$USER" -s "$keychain_service" \
   >/dev/null 2>&1; then
   active_token=$(/usr/bin/security find-generic-password \
-    -a "$USER" -s "$new_service" -w 2>/dev/null || true)
+    -a "$USER" -s "$keychain_service" -w 2>/dev/null || true)
   if [[ -n "$active_token" ]]; then
     printf '%s\n%s\n' "$active_token" "$active_token" |
       /usr/bin/security add-generic-password \
-      -U -a "$USER" -s "$new_service" \
+      -U -a "$USER" -s "$keychain_service" \
       -l "达哥的私人黑诊所 Notion integration" -w >/dev/null
     unset active_token
   fi
-  /usr/bin/security delete-generic-password \
-    -a "$USER" -s "$legacy_service" >/dev/null 2>&1 || true
-fi
-
-rm -f "$legacy_target"
-if [[ -d "$legacy_install_dir" ]]; then
-  rm -rf "$legacy_install_dir"
 fi
 
 echo "已安装并启动：$label"
